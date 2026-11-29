@@ -30,6 +30,7 @@ import {
   Check,
   Tv,
   Move,
+  Sparkles,
 } from 'lucide-react';
 import { Game, Theme, PadLayout, PadGroupId, SaveSlot } from '../../types';
 import { coreRatio, getGameDisplayTitle, EJS_CORES } from '../../constants/cores';
@@ -42,6 +43,18 @@ import {
   setLayoutName,
 } from '../../constants/controls';
 import { getComputedGameFilter } from '../../constants/shaders';
+import type { DepthPackBundle } from '../../renderer/depthTypes';
+import type { Hd2dScenePackBundle } from '../../renderer/hd2dTypes';
+import {
+  getFrameContract,
+  resolveTier1Config,
+  resolveTier2Config,
+  resolveTier3Config,
+  DEFAULT_RENDERER_QUALITY,
+} from '../../renderer/types';
+import type { RendererQuality } from '../../renderer/types';
+import { createSyntheticDepthPack } from '../../renderer/depthFixtures';
+import { resolveRuntimeEnhancementForRom } from '../../services/profileManager';
 import { buildPlayerHtml } from '../../services/emulator/playerBridge';
 import { haptics } from '../../services/haptics';
 import { PadGroup, SnapGuide } from '../controls/PadGroup';
@@ -99,6 +112,8 @@ interface InGameViewProps {
   systemKey?: string;
   onOpenControls?: () => void;
   toggleShader?: (key: string) => void;
+  updateShaderPatch?: (patch: Record<string, any>, toastMsg?: string, targetGameId?: string | null) => void;
+  profileRev?: number;
   setColorProfile?: (profile: string) => void;
   savesByGameId?: Record<string, SaveSlot[]>;
   onToggleLightDark?: () => void;
@@ -154,6 +169,8 @@ export const InGameView: React.FC<InGameViewProps> = ({
   systemKey,
   onOpenControls,
   toggleShader,
+  updateShaderPatch,
+  profileRev = 0,
   setColorProfile,
   savesByGameId,
   onToggleLightDark,
@@ -221,15 +238,219 @@ export const InGameView: React.FC<InGameViewProps> = ({
     return () => window.removeEventListener('message', onMsg);
   }, []);
 
+  const tier1Config = React.useMemo(
+    () => resolveTier1Config(shaders, activeGame?.id),
+    [shaders, activeGame?.id]
+  );
+  const tier2Config = React.useMemo(
+    () => resolveTier2Config(shaders, activeGame?.id),
+    [shaders, activeGame?.id]
+  );
+  const tier3Config = React.useMemo(
+    () => resolveTier3Config(shaders, activeGame?.id),
+    [shaders, activeGame?.id]
+  );
+  const latestTier1Ref = React.useRef(tier1Config);
+  latestTier1Ref.current = tier1Config;
+  const latestTier2Ref = React.useRef(tier2Config);
+  latestTier2Ref.current = tier2Config;
+  const latestTier3Ref = React.useRef(tier3Config);
+  latestTier3Ref.current = tier3Config;
+
+  // Renderer quality preset (global, device-level). Ref-based so changing it mid-game
+  // flows through setRendererConfig instead of reloading the EmulatorJS iframe.
+  const resolveQualityPref = React.useCallback(
+    () =>
+      shaders.rendererQuality === 'low' ||
+      shaders.rendererQuality === 'medium' ||
+      shaders.rendererQuality === 'high'
+        ? (shaders.rendererQuality as RendererQuality)
+        : DEFAULT_RENDERER_QUALITY,
+    [shaders.rendererQuality]
+  );
+  const latestRendererQualityRef = React.useRef<RendererQuality>(resolveQualityPref());
+  latestRendererQualityRef.current = resolveQualityPref();
+
+  const frameContract = React.useMemo(
+    () => getFrameContract(EJS_CORES[activeGame.core] || 'gb', tier1Config.coreColorCorrection),
+    [activeGame.core, tier1Config.coreColorCorrection]
+  );
+
+  const [installedDepthPack, setInstalledDepthPack] = React.useState<DepthPackBundle | null>(null);
+  const [installedHd2dPack, setInstalledHd2dPack] = React.useState<Hd2dScenePackBundle | null>(null);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    if (!activeGame?.real) {
+      setInstalledDepthPack(null);
+      setInstalledHd2dPack(null);
+      return;
+    }
+    resolveRuntimeEnhancementForRom({
+      platform: activeGame.shortSystem?.toLowerCase(),
+      sha256: activeGame.sha256,
+      gameCode: activeGame.gameCode,
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setInstalledDepthPack(res.depthPack);
+          setInstalledHd2dPack(res.hd2dPack || null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setInstalledDepthPack(null);
+          setInstalledHd2dPack(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeGame?.id, activeGame?.real, activeGame?.sha256, activeGame?.gameCode, activeGame?.shortSystem, profileRev]);
+
+  const activeDepthPack = React.useMemo(() => {
+    if (installedDepthPack) return installedDepthPack;
+    if (!tier2Config.useTestFixture) return null;
+    return createSyntheticDepthPack(
+      frameContract.nativeWidth,
+      frameContract.nativeHeight,
+      'builtin-test-fixture'
+    );
+  }, [installedDepthPack, tier2Config.useTestFixture, frameContract.nativeWidth, frameContract.nativeHeight]);
+
+  const activeHd2dPack = React.useMemo(() => {
+    return installedHd2dPack || null;
+  }, [installedHd2dPack]);
+
+  const hasPerGameOverride = Boolean(
+    activeGame?.id && shaders?.perGame && typeof shaders.perGame[activeGame.id] === 'object'
+  );
+
+  const lastEnhancedModeRef = React.useRef<'tier1' | 'tier2' | 'tier3'>('tier3');
+  if (
+    tier1Config.mode === 'tier1' ||
+    tier1Config.mode === 'tier2' ||
+    tier1Config.mode === 'tier3'
+  ) {
+    lastEnhancedModeRef.current = tier1Config.mode;
+  }
+
+  const toggleVisualModeAb = React.useCallback(() => {
+    const preferredEnhanced =
+      lastEnhancedModeRef.current === 'tier2' && !activeDepthPack
+        ? 'tier3'
+        : lastEnhancedModeRef.current;
+    const nextMode = tier1Config.mode === 'original' ? preferredEnhanced : 'original';
+    const label =
+      nextMode === 'tier3'
+        ? activeHd2dPack
+          ? `Visual Mode: HD-2D Pack (${activeHd2dPack.sceneLabel})`
+          : 'Visual Mode: HD-2D Octopath Diorama'
+        : nextMode === 'tier2'
+          ? `Visual Mode: Depth-Aware 2.5D${activeDepthPack?.isTestFixture ? ' (Test Fixture)' : ''}`
+          : nextMode === 'tier1'
+            ? 'Visual Mode: Pixel Enhanced (Tier 1)'
+            : 'Visual Mode: Original (Raw Core)';
+    if (updateShaderPatch) {
+      updateShaderPatch(
+        { visualMode: nextMode, hdr3d: nextMode !== 'original', useHd2dSliceFixture: false },
+        label,
+        hasPerGameOverride ? activeGame.id : null
+      );
+    } else if (toggleShader) {
+      toggleShader('hdr3d');
+    }
+  }, [
+    tier1Config.mode,
+    activeHd2dPack,
+    activeDepthPack,
+    updateShaderPatch,
+    toggleShader,
+    hasPerGameOverride,
+    activeGame?.id,
+  ]);
+
   React.useEffect(() => {
     if (!activeGame.real || !romUrl) return;
     try {
       const win = emuFrameRef.current?.contentWindow as any;
-      const active = Boolean(shaders.hdr3d);
-      win?.setHdr3dShader?.(active);
-      win?.postMessage?.({ type: 'ejs-set-hdr3d', active }, '*');
+      win?.setDepthPack?.(activeDepthPack);
+      win?.postMessage?.({ type: 'ejs-set-depth-pack', pack: activeDepthPack }, '*');
     } catch {}
-  }, [activeGame.real, romUrl, emuReady, shaders.hdr3d, emuFrameRef]);
+  }, [activeGame.real, romUrl, emuReady, activeDepthPack, emuFrameRef]);
+
+  React.useEffect(() => {
+    if (!activeGame.real || !romUrl) return;
+    try {
+      const win = emuFrameRef.current?.contentWindow as any;
+      win?.setHd2dPack?.(activeHd2dPack);
+      win?.postMessage?.({ type: 'ejs-set-hd2d-pack', pack: activeHd2dPack }, '*');
+    } catch {}
+  }, [activeGame.real, romUrl, emuReady, activeHd2dPack, emuFrameRef]);
+
+  React.useEffect(() => {
+    if (!activeGame.real || !romUrl) return;
+    try {
+      const win = emuFrameRef.current?.contentWindow as any;
+      const combined = {
+        ...tier1Config,
+        ...tier2Config,
+        ...tier3Config,
+        rendererQuality: latestRendererQualityRef.current,
+      };
+      const active = tier1Config.mode !== 'original';
+      win?.setRendererConfig?.(combined);
+      win?.postMessage?.({ type: 'ejs-set-renderer-config', config: combined }, '*');
+      if (!win?.setRendererConfig) {
+        win?.setHdr3dShader?.(active);
+        win?.postMessage?.({ type: 'ejs-set-hdr3d', active }, '*');
+      }
+    } catch {}
+  }, [activeGame.real, romUrl, emuReady, tier1Config, tier2Config, tier3Config, shaders.hdr3d, shaders.rendererQuality, emuFrameRef]);
+
+  const dpadHeldRef = React.useRef({ left: false, right: false, up: false, down: false });
+  const pushParallaxFromDpad = React.useCallback(() => {
+    const allowTier2 =
+      tier1Config.mode === 'tier2' && Boolean(activeDepthPack) && tier2Config.parallaxStrength > 0;
+    const allowTier3 = tier1Config.mode === 'tier3' && tier3Config.cameraSway > 0;
+    if (!allowTier2 && !allowTier3) return;
+    const h = dpadHeldRef.current;
+    const nx = (h.right ? 1 : 0) - (h.left ? 1 : 0);
+    const ny = (h.up ? 1 : 0) - (h.down ? 1 : 0);
+    try {
+      const win = emuFrameRef.current?.contentWindow as any;
+      win?.setParallaxInput?.(nx, ny);
+      win?.postMessage?.({ type: 'ejs-set-parallax', x: nx, y: ny }, '*');
+    } catch {}
+  }, [
+    tier1Config.mode,
+    activeDepthPack,
+    tier2Config.parallaxStrength,
+    tier3Config.cameraSway,
+    emuFrameRef,
+  ]);
+
+  const handleDpadDown = React.useCallback(
+    (dir: string) => {
+      if (dir === 'left' || dir === 'right' || dir === 'up' || dir === 'down') {
+        dpadHeldRef.current[dir] = true;
+        pushParallaxFromDpad();
+      }
+      setButtonDown?.(dir);
+    },
+    [setButtonDown, pushParallaxFromDpad]
+  );
+
+  const handleDpadUp = React.useCallback(
+    (dir: string) => {
+      if (dir === 'left' || dir === 'right' || dir === 'up' || dir === 'down') {
+        dpadHeldRef.current[dir] = false;
+        pushParallaxFromDpad();
+      }
+      setButtonUp?.(dir);
+    },
+    [setButtonUp, pushParallaxFromDpad]
+  );
   const [showCartridgeTools, setShowCartridgeTools] = React.useState(false);
   const [saveFormat, setSaveFormat] = React.useState<'sav' | 'srm'>('sav');
   const [showPadHint, setShowPadHint] = React.useState(() => {
@@ -903,8 +1124,14 @@ export const InGameView: React.FC<InGameViewProps> = ({
 
   const playerSrcDoc = React.useMemo(() => {
     if (!activeGame.real || !romUrl) return '';
-    return buildPlayerHtml(EJS_CORES[activeGame.core] || 'gb', romUrl, activeGame.title);
-  }, [activeGame.core, activeGame.real, activeGame.title, romUrl]);
+    return buildPlayerHtml(EJS_CORES[activeGame.core] || 'gb', romUrl, activeGame.title, {
+      tier1: latestTier1Ref.current,
+      tier2: latestTier2Ref.current,
+      tier3: latestTier3Ref.current,
+      gameId: activeGame.id,
+      rendererQuality: latestRendererQualityRef.current,
+    });
+  }, [activeGame.core, activeGame.id, activeGame.real, activeGame.title, romUrl]);
 
   const isGba = activeGame.core === 'mgba' || activeGame.shortSystem === 'GBA';
   const isGbc = activeGame.shortSystem === 'GBC';
@@ -912,7 +1139,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
   const screenRatio = coreRatio(activeGame.core, isLandscape);
 
   const renderGameScreen = () => {
-    const gameFilter = getComputedGameFilter(shaders);
+    const gameFilter = getComputedGameFilter(shaders, activeGame?.id);
 
     return (
       <>
@@ -1588,6 +1815,30 @@ export const InGameView: React.FC<InGameViewProps> = ({
                   <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-[10px] font-mono text-zinc-300 shrink-0">
                     {activeGame.shortSystem || activeGame.core}
                   </span>
+                  <button
+                    type="button"
+                    onClick={toggleVisualModeAb}
+                    title="Tap to compare Original vs Enhanced"
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border transition shrink-0 ${
+                      tier1Config.mode === 'tier3'
+                        ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                        : tier1Config.mode === 'tier2' && activeDepthPack
+                          ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
+                          : tier1Config.mode !== 'original'
+                            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                            : 'bg-zinc-900 border-zinc-700 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {tier1Config.mode === 'tier3'
+                      ? activeHd2dPack
+                        ? 'HD-2D PACK'
+                        : 'HD-2D'
+                      : tier1Config.mode === 'tier2' && activeDepthPack
+                        ? '2.5D'
+                        : tier1Config.mode !== 'original'
+                          ? 'PIXEL+'
+                          : 'ORIGINAL'}
+                  </button>
                   <span className={`text-[10px] font-mono font-bold shrink-0 ${theme.accentText}`}>
                     {fps || 60} FPS
                   </span>
@@ -2091,8 +2342,8 @@ export const InGameView: React.FC<InGameViewProps> = ({
                   customizing={customizing}
                   isLandscape={isLandscape}
                   dpadLayout={padLayout.dpad}
-                  setButtonDown={setButtonDown}
-                  setButtonUp={setButtonUp}
+                  setButtonDown={handleDpadDown}
+                  setButtonUp={handleDpadUp}
                 />
               </div>
             </PadGroup>
@@ -2223,9 +2474,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
         {!isLandscape && (
           <div
             ref={deckRef}
-            className={`relative flex-1 min-h-0 border-t ${
-              shaders.amoled ? 'bg-black border-zinc-900' : theme.deckBg
-            } overflow-hidden select-none touch-none`}
+            className="relative flex-1 min-h-0 bg-black overflow-hidden select-none touch-none"
             style={{
               order: 1,
               paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 14px)',
@@ -2344,8 +2593,8 @@ export const InGameView: React.FC<InGameViewProps> = ({
                     customizing={customizing}
                     isLandscape={isLandscape}
                     dpadLayout={padLayout.dpad}
-                    setButtonDown={setButtonDown}
-                    setButtonUp={setButtonUp}
+                    setButtonDown={handleDpadDown}
+                    setButtonUp={handleDpadUp}
                   />
                 </div>
               </PadGroup>

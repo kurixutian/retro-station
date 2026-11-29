@@ -42,11 +42,19 @@ import { MissingRomModal } from './components/modals/MissingRomModal';
 import { PatchManagerModal } from './components/modals/PatchManagerModal';
 import { CartridgeInstallOverlay } from './components/common/CartridgeInstallOverlay';
 import { computeCrc32, formatCrc32Hex } from './services/bpsPatcher';
+import { identifyRomBytes } from './services/romIdentity';
+import type { RendererDiagnosticsSnapshot } from './renderer/types';
+import {
+  derivedRomKey,
+  backupGameSavesBeforeEnhancement,
+  commitDerivedRomAtomically,
+  rollbackToPreviousDerivedRom,
+} from './services/romEnhancement';
 import { autoFetchAndCacheBoxart } from './services/boxartResolver';
 import { isZipFile, isZipBuffer, extractRomsFromZip, isRarFile, isRarBuffer, extractRomsFromRar } from './services/romArchive';
 import { useGamepadInput } from './hooks/useGamepadInput';
 
-const APP_VERSION = '1.1.4';
+const APP_VERSION = '1.2.1';
 const RELEASES_API_URL = 'https://api.github.com/repos/kurixutian/retro-station/releases/latest';
 const INITIAL_GAMES: Game[] = [];
 
@@ -494,10 +502,19 @@ export default function App() {
       crtCurve: true,
       gbGrid: false,
       amoled: false,
+      experimentalGraphics: true,
       edgeToEdge: false,
       hdr3d: false,
+      visualMode: 'original',
+      scalingMode: 'nearest',
+      integerScale: false,
+      coreColorCorrection: true,
+      sharpen: 0,
+      bloom: 0,
+      vignette: 0,
       colorCorrection: false,
       colorProfile: 'off',
+      rendererQuality: 'high',
     };
     try {
       const saved = localStorage.getItem('retro_shaders');
@@ -508,6 +525,14 @@ export default function App() {
   });
 
   const [hapticsEnabled, setHapticsEnabled] = useState(() => haptics.isEnabled());
+  const [profileRev, setProfileRev] = useState(0);
+  const settingsSyncTimerRef = useRef<any>(null);
+  const scheduleSettingsSync = useCallback(() => {
+    if (settingsSyncTimerRef.current) clearTimeout(settingsSyncTimerRef.current);
+    settingsSyncTimerRef.current = setTimeout(() => {
+      markLocalSaveModified(SETTINGS_SYNC_KEY).catch(() => {});
+    }, 600);
+  }, []);
 
   useEffect(() => {
     try { localStorage.setItem('retro_theme', themeId); } catch (e) {}
@@ -757,6 +782,7 @@ export default function App() {
   }, [activeGame?.id, isMuted]);
 
   const [fps, setFps] = useState(60);
+  const [rendererDiags, setRendererDiags] = useState<RendererDiagnosticsSnapshot | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [toastActionUrl, setToastActionUrl] = useState<string | null>(null);
 
@@ -876,12 +902,37 @@ export default function App() {
       } else if (key === 'colorCorrection') {
         showToast(next.colorCorrection ? 'RetroArch Colors: Vivid Saturation & Contrast' : 'RetroArch Colors: Disabled (Raw RGB)');
       } else if (key === 'hdr3d') {
-        showToast(next.hdr3d ? 'HDR 3D Relief Shader: Enabled' : 'HDR 3D Relief Shader: Disabled');
+        next.visualMode = next.hdr3d ? 'tier1' : 'original';
+        showToast(next.hdr3d ? 'Visual Mode: Pixel Enhanced (Tier 1)' : 'Visual Mode: Original (Raw Core)');
       }
       return next;
     });
-    markLocalSaveModified(SETTINGS_SYNC_KEY).catch(() => {});
+    scheduleSettingsSync();
   };
+
+  const updateShaderPatch = useCallback(
+    (patch: Record<string, any>, toastMsg?: string, targetGameId?: string | null) => {
+      setShaders((prev) => {
+        let next: Record<string, any>;
+        if (targetGameId) {
+          const perGame = { ...(prev.perGame || {}) };
+          if (patch._clearGameOverride) {
+            delete perGame[targetGameId];
+          } else {
+            perGame[targetGameId] = { ...(perGame[targetGameId] || {}), ...patch };
+          }
+          next = { ...prev, perGame };
+        } else {
+          next = { ...prev, ...patch };
+        }
+        try { localStorage.setItem('retro_shaders', JSON.stringify(next)); } catch (e) {}
+        return next;
+      });
+      if (toastMsg) showToast(toastMsg);
+      scheduleSettingsSync();
+    },
+    [showToast, scheduleSettingsSync]
+  );
 
   const setColorProfile = (profile: string) => {
     setShaders((prev) => {
@@ -890,7 +941,7 @@ export default function App() {
       showToast(`Color Profile: ${profile.toUpperCase()}`);
       return next;
     });
-    markLocalSaveModified(SETTINGS_SYNC_KEY).catch(() => {});
+    scheduleSettingsSync();
   };
 
   const toggleAudio = () => {
@@ -1040,13 +1091,11 @@ export default function App() {
 
       const fullBytes = new Uint8Array(await file.arrayBuffer());
       const crcHex = formatCrc32Hex(computeCrc32(fullBytes));
+      const romIdentity = identifyRomBytes(fullBytes, detected.shortSystem);
       const engineType = coreToEngine[detected.core] || 'pokegold';
       const coverGradient = cartridgeTones[(games.length + index) % cartridgeTones.length];
       const cleanTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
 
-      // Only match an existing game if the full-file CRC-32 matches (exact same ROM binary),
-      // or if the existing entry had no CRC-32 recorded and shares the exact filename.
-      // This guarantees patched ROMs never overwrite the original ROM.
       const existingGame = games.find(
         (g: any) =>
           (g.crc32 && String(g.crc32).toLowerCase() === String(crcHex).toLowerCase()) ||
@@ -1071,6 +1120,17 @@ export default function App() {
         real: true,
         fileSize: file.size,
         crc32: crcHex,
+        sha256: romIdentity.sha256,
+        gameCode: romIdentity.gameCode || undefined,
+        makerCode: romIdentity.makerCode || undefined,
+        revisionLabel: romIdentity.revisionLabel || undefined,
+        hasRtc: romIdentity.hasRtc,
+        launchMode: existingGame?.launchMode || 'original',
+        enhancedFileName: existingGame?.enhancedFileName,
+        enhancedCrc32: existingGame?.enhancedCrc32,
+        enhancedSha256: existingGame?.enhancedSha256,
+        hasEnhancedCopy: existingGame?.hasEnhancedCopy,
+        hasPreviousEnhancedCopy: existingGame?.hasPreviousEnhancedCopy,
       };
 
       unrecordDeletedGame(newGame.id);
@@ -1129,20 +1189,31 @@ export default function App() {
   };
 
   const updateExistingGameRom = useCallback(async (gameId: string, file: File) => {
+    const targetGame = games.find((g) => g.id === gameId);
+    if (!targetGame) throw new Error('Game not found.');
+
     const fullBytes = new Uint8Array(await file.arrayBuffer());
     const crcHex = formatCrc32Hex(computeCrc32(fullBytes));
+    const derivedId = identifyRomBytes(fullBytes, targetGame.shortSystem);
+    const idbStore = { get: idbGet, put: idbPut, del: idbDelete };
 
-    await idbPut(gameId, file);
-    markLocalSaveModified(`rom:${gameId}`).catch(() => {});
+    await backupGameSavesBeforeEnhancement(idbStore, gameId);
+    const commitRes = await commitDerivedRomAtomically(idbStore, gameId, file, derivedId.sha256);
+    if (!commitRes.ok) {
+      throw new Error(commitRes.error || 'Failed to commit derived ROM.');
+    }
 
     setGames((prev) => {
       const nextGames = prev.map((g) =>
         g.id === gameId
           ? {
               ...g,
-              fileName: file.name,
-              fileSize: file.size,
-              crc32: crcHex,
+              launchMode: 'enhanced' as const,
+              enhancedFileName: file.name,
+              enhancedCrc32: crcHex,
+              enhancedSha256: derivedId.sha256,
+              hasEnhancedCopy: true,
+              hasPreviousEnhancedCopy: commitRes.hadPrevious,
             }
           : g
       );
@@ -1155,7 +1226,39 @@ export default function App() {
     markLocalSaveModified('library_games');
     markLocalSaveModified('retro_games');
     soundFX.save();
-    showToast('ROM updated — saves & artwork preserved');
+    showToast('Derived Enhanced ROM installed (Original ROM & saves backed up)');
+  }, [games, showToast]);
+
+  const setGameLaunchMode = useCallback(async (gameId: string, mode: 'original' | 'enhanced') => {
+    setGames((prev) => {
+      const nextGames = prev.map((g) => (g.id === gameId ? { ...g, launchMode: mode } : g));
+      const userImportedOnly = nextGames.filter((g) => g.real && g.id !== 'pokemon_gold');
+      localStorage.setItem('retro_games', JSON.stringify(nextGames));
+      idbPut('library_games', userImportedOnly).catch(() => {});
+      return nextGames;
+    });
+    markLocalSaveModified('library_games');
+    markLocalSaveModified('retro_games');
+    showToast(`Launch Mode: ${mode === 'enhanced' ? 'Enhanced (Derived Copy)' : 'Original ROM'}`);
+  }, [showToast]);
+
+  const rollbackGameEnhancedRom = useCallback(async (gameId: string) => {
+    const idbStore = { get: idbGet, put: idbPut, del: idbDelete };
+    const ok = await rollbackToPreviousDerivedRom(idbStore, gameId);
+    if (!ok) {
+      showToast('No previous enhanced build available');
+      return;
+    }
+    setGames((prev) => {
+      const nextGames = prev.map((g) =>
+        g.id === gameId ? { ...g, hasPreviousEnhancedCopy: false } : g
+      );
+      const userImportedOnly = nextGames.filter((g) => g.real && g.id !== 'pokemon_gold');
+      localStorage.setItem('retro_games', JSON.stringify(nextGames));
+      idbPut('library_games', userImportedOnly).catch(() => {});
+      return nextGames;
+    });
+    showToast('Rolled back to previous derived ROM build');
   }, [showToast]);
 
   const handleRomUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1220,16 +1323,21 @@ export default function App() {
     recordRecentGame(game.id);
     if (game.real) {
       const hasSlotTarget = Boolean(optionalStateData?.emuState || optionalStateData?.lazyIdbKey);
+      const launchKey =
+        game.launchMode === 'enhanced' && game.hasEnhancedCopy
+          ? derivedRomKey(game.id)
+          : game.id;
       Promise.all([
-        idbGet(game.id).catch(() => null),
+        idbGet(launchKey).catch(() => null),
+        launchKey !== game.id ? idbGet(game.id).catch(() => null) : Promise.resolve(null),
         idbGet(`srm:${game.id}`).catch(() => null),
         idbGet(`rtc:${game.id}`).catch(() => null),
         hasSlotTarget ? Promise.resolve(null) : idbGet(`autosave:${game.id}`).catch(() => null),
         !optionalStateData?.emuState && optionalStateData?.lazyIdbKey
           ? idbGet(optionalStateData.lazyIdbKey).catch(() => null)
           : Promise.resolve(null)
-      ]).then(async ([initialBlob, srm, rtc, autoSt, lazySlotRec]) => {
-        let blob = initialBlob;
+      ]).then(async ([primaryBlob, originalBlob, srm, rtc, autoSt, lazySlotRec]) => {
+        let blob = primaryBlob || originalBlob;
         if (!blob) {
           // If Google Drive is linked, attempt seamless on-demand download from Cloud Vault
           const user = getCachedUserProfile();
@@ -1256,7 +1364,33 @@ export default function App() {
           return;
         }
 
-        setActiveGame(game);
+        // Hydrate SHA-256 / gameCode on older library ROMs imported before Phase 3
+        let resolvedGame = game;
+        if (!game.sha256 && originalBlob) {
+          try {
+            const origBytes = new Uint8Array(
+              typeof originalBlob.arrayBuffer === 'function'
+                ? await originalBlob.arrayBuffer()
+                : originalBlob
+            );
+            const idInfo = identifyRomBytes(origBytes, game.shortSystem);
+            resolvedGame = {
+              ...game,
+              sha256: idInfo.sha256,
+              gameCode: idInfo.gameCode || game.gameCode,
+              makerCode: idInfo.makerCode || game.makerCode,
+              revisionLabel: idInfo.revisionLabel || game.revisionLabel,
+              hasRtc: idInfo.hasRtc,
+            };
+            setGames((prev) => {
+              const nextGames = prev.map((g) => (g.id === game.id ? resolvedGame : g));
+              localStorage.setItem('retro_games', JSON.stringify(nextGames));
+              return nextGames;
+            });
+          } catch {}
+        }
+
+        setActiveGame(resolvedGame);
         if (hasSlotTarget) {
           showToast(`Loaded State (${optionalStateData?.timestamp || 'Saved'}) • ${game.title}`);
         } else {
@@ -1724,6 +1858,34 @@ export default function App() {
     return () => clearInterval(timer);
   }, [activeGame.real, currentView, isPaused, topBarVisible]);
 
+  // Renderer diagnostics readback — strictly gated to when the Settings modal is open
+  // during gameplay (1 Hz; no readPixels; never leaves the device).
+  useEffect(() => {
+    if (!globalSettingsOpen || currentView !== 'ingame' || !activeGame.real) {
+      setRendererDiags((prev) => (prev === null ? prev : null));
+      return;
+    }
+    const readDiags = () => {
+      try {
+        const win = emuFrameRef.current?.contentWindow as any;
+        const diag =
+          typeof win?.getRendererDiagnostics === 'function' ? win.getRendererDiagnostics() : null;
+        if (!diag) {
+          setRendererDiags((prev) => (prev === null ? prev : null));
+          return;
+        }
+        const measuredFps =
+          typeof win?.getMeasuredFps === 'function' ? win.getMeasuredFps() : null;
+        setRendererDiags({ ...diag, measuredFps });
+      } catch {
+        setRendererDiags((prev) => (prev === null ? prev : null));
+      }
+    };
+    readDiags();
+    const timer = setInterval(readDiags, 1000);
+    return () => clearInterval(timer);
+  }, [globalSettingsOpen, currentView, activeGame.real, emuFrameRef]);
+
   useEffect(() => {
     try {
       const win = emuFrameRef.current?.contentWindow as any;
@@ -2059,6 +2221,8 @@ export default function App() {
           systemKey={currentSystemKey}
           onOpenControls={() => setControlsModalOpen(true)}
           toggleShader={toggleShader}
+          updateShaderPatch={updateShaderPatch}
+          profileRev={profileRev}
           setColorProfile={setColorProfile}
           savesByGameId={savesByGameId}
           onToggleLightDark={() => {
@@ -2099,6 +2263,10 @@ export default function App() {
         loadStateFromGameSlot={loadStateFromGameSlot}
         saveStateToGameSlot={saveStateToGameSlot}
         deleteGameSlot={deleteGameSlot}
+        onSetLaunchMode={setGameLaunchMode}
+        onRollbackEnhanced={rollbackGameEnhancedRom}
+        onProfilesUpdated={() => setProfileRev((r) => r + 1)}
+        showToast={showToast}
       />
 
       {/* MODAL 2: APPEARANCE & SHADERS SETTINGS */}
@@ -2110,11 +2278,15 @@ export default function App() {
         applyTheme={applyTheme}
         shaders={shaders}
         toggleShader={toggleShader}
+        updateShaderPatch={updateShaderPatch}
+        activeGame={currentView === 'ingame' ? activeGame : detailGame}
+        profileRev={profileRev}
         setColorProfile={setColorProfile}
         hapticsEnabled={hapticsEnabled}
         setHapticsEnabled={setHapticsEnabled}
         onOpenCloudSync={() => setCloudModalOpen(true)}
         onOpenControls={() => setControlsModalOpen(true)}
+        rendererDiagnostics={rendererDiags}
       />
 
       {/* MODAL 3: CLOUD SAVE VAULT (SYNC CODE) */}

@@ -9,7 +9,14 @@ A tactile, offline-first mobile & web Libretro handheld emulator frontend with a
 ## Play Now
 
 - **Play in your browser:** [https://kurixutian.github.io/retro-station/](https://kurixutian.github.io/retro-station/)
-- **Install the Android App (APK):** [Download v1.1.4 from GitHub Releases](https://github.com/kurixutian/retro-station/releases/latest) — install the native app so your ROMs and saves are stored on your device instead of depending on browser local storage.
+- **Install the Android App (APK):** [Download v1.2.1 from GitHub Releases](https://github.com/kurixutian/retro-station/releases/latest) — install the native app so your ROMs and saves are stored on your device instead of depending on browser local storage.
+
+### What's New in v1.2.1
+- **Graphics Controls**: Added Original, Pixel Enhanced, Depth-Aware 2.5D, and HD-2D Diorama modes, an Experimental Graphics master switch, Low / Medium / High renderer quality presets, and local renderer diagnostics.
+- **ROM Compatibility & Safe Enhancements**: Added ROM hash/header identification, version-aware profile checks, BPS/UPS patch compatibility validation, derived patched ROMs, save backups, and rollback. Original ROM files remain untouched.
+- **Versioned Profiles & Scene Packs**: Added verified profile and scene-pack imports with SHA-256 validation, compatibility checks, dependency validation, and rollback.
+- **Save Slot Improvements**: Added slot renaming, dynamic slot growth, and confirmation prompts for destructive state actions.
+- **Release Hardening**: Added renderer resource/context-loss stress coverage and cloud-sync isolation coverage for device-local derived ROM and scene-pack data.
 
 ### What's New in v1.1.4
 - **HD-2D Diorama (WebGL) Shader**: Multi-pass GPU shader with separable Gaussian tilt-shift focus, warm highlight bloom, feathered directional cast shadows, and deep ACES/black-contrast grading.
@@ -49,12 +56,27 @@ A tactile, offline-first mobile & web Libretro handheld emulator frontend with a
 
 ## Features
 
-- **Multi-System Libretro Cores**: Automatic core matching for Game Boy (`.gb`), Game Boy Color (`.gbc`), Game Boy Advance (`.gba`), NES (`.nes`), Super Nintendo (`.sfc`/`.smc`), and Sega Genesis / Mega Drive (`.md`/`.gen`).
+- **Multi-System Libretro Cores**: Automatic core matching for Game Boy (`.gb` → `gambatte`), Game Boy Color (`.gbc` → `gambatte`), and Game Boy Advance (`.gba` → `mgba`). (NES/SNES/Genesis detection exists for boxart metadata only; those systems are not launchable yet.)
 - **Tactile Cartridge Binder & Slot-1 Deck**: Physical cartridge shelf with automatic Libretro boxart resolution, quick cartridge swapping, and 4 isolated save state slots per game.
+- **Visual Enhancement Tiers (Settings → Display)**: `Original` (raw core bypass), `Pixel Enhanced` (Tier 1: crisp pixel scaling, single-pass color, highlight bloom), `Depth-Aware 2.5D` (Tier 2: authored depth-pack DoF/fog/parallax/normal lighting — needs a compatible pack), and `HD-2D Diorama` (Tier 3: full-screen Octopath-style 3D tilted diorama, or external HD-2D scene packs). One-tap A/B toggle in-game; every tier falls back safely to Original on unsupported hardware.
+- **Renderer Quality Presets**: Low / Medium / High with automatic device-capability capping and graceful WebGL context-loss recovery (see Diagnostics in Settings → Display while in-game).
 - **Hardware-Style Touch & Controller Input**: Zero-drop sliding D-pad, customizable & scalable portrait/landscape control layouts (3 saved slots per orientation), haptic feedback, and plug-and-play Bluetooth/USB Gamepad & Keyboard support.
 - **CRT & Handheld Shaders**: Combinable scanlines, Game Boy dot-matrix LCD grid, RGB phosphor bloom, Trinitron curved bezel vignette, color accuracy profiles, and true-black AMOLED battery saver mode.
 - **Private Cloud Vault & Offline Backups**: Synchronize save states, SRAM battery saves (`.sav` / `.srm`), and library metadata directly to your personal Google Drive `appDataFolder`, or export/restore a single offline `.json` backup file anytime.
 - **Flasher-Ready Battery Exports**: Export raw `.sav` (GB Operator / FlashGBX) or `.srm` (RetroArch) battery RAM directly from any cartridge.
+
+## Compatibility Matrix (v1.2.1)
+
+| System | Core | Original | Tier 1 Pixel Enhanced | Tier 2 Depth 2.5D | Tier 3 HD-2D Diorama | Battery Saves |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| Game Boy (`.gb`) | `gambatte` | ✅ | ✅ | ✅ (needs depth pack) | ✅ | ✅ `.sav` / `.srm` |
+| Game Boy Color (`.gbc`) | `gambatte` | ✅ | ✅ | ✅ (needs depth pack) | ✅ | ✅ `.sav` / `.srm` + `.rtc` (RTC carts) |
+| Game Boy Advance (`.gba`) | `mgba` | ✅ | ✅ (mGBA color correction) | ✅ (needs depth pack) | ✅ | ✅ `.sav` / `.srm` + `.rtc` (RTC carts) |
+
+- **Renderer quality presets** apply to all systems; effective quality is auto-capped by GPU capability (WebGL1 → Low; `MAX_TEXTURE_SIZE < 4096` → Medium).
+- **Tier 2 / Tier 3** require no ROM modification: depth/HD-2D packs are optional content-addressed imports; unsupported or invalid packs fall back to Tier 1 with a reason shown in Diagnostics.
+- **Non-destructive ROM enhancement**: BPS/UPS patches are applied to a derived cached copy (`enhanced:*`) only after exact source-hash verification, with save backups and rollback. Originals are never touched.
+- **Cloud sync isolation**: Only your library, settings, save states, and battery saves sync to Drive. Derived ROMs, patches, profiles, scene packs, and assets (`enhanced:*`, `profile:*`, `scenepack:*`, `asset:*`) stay on-device.
 
 ## Local Development
 

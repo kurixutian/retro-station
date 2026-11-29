@@ -4,6 +4,8 @@
  * BPS Spec: https://www.romhacking.net/documents/746/
  */
 
+export const MAX_PATCHED_ROM_BYTES = 128 * 1024 * 1024; // 128 MB hard safety ceiling
+
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -45,7 +47,15 @@ export interface BpsPatchResult {
   targetCrc32: string;
 }
 
-export function applyBpsPatch(source: Uint8Array, patch: Uint8Array): BpsPatchResult {
+export interface PatchApplyOptions {
+  maxOutputBytes?: number;
+}
+
+export function applyBpsPatch(
+  source: Uint8Array,
+  patch: Uint8Array,
+  options?: PatchApplyOptions
+): BpsPatchResult {
   if (patch.length < 19) {
     throw new Error('Invalid BPS patch: file is too small.');
   }
@@ -71,9 +81,13 @@ export function applyBpsPatch(source: Uint8Array, patch: Uint8Array): BpsPatchRe
   const readVarInt = (): number => {
     let data = 0;
     let shift = 1;
+    let steps = 0;
     while (true) {
       if (offset >= footerOffset) {
         throw new Error('Invalid BPS patch: unexpected end of patch stream.');
+      }
+      if (++steps > 8) {
+        throw new Error('Invalid BPS patch: varint overflow.');
       }
       const x = patch[offset++];
       data += (x & 0x7f) * shift;
@@ -87,6 +101,13 @@ export function applyBpsPatch(source: Uint8Array, patch: Uint8Array): BpsPatchRe
   const sourceSize = readVarInt();
   const targetSize = readVarInt();
   const metadataSize = readVarInt();
+
+  const maxOut = options?.maxOutputBytes ?? MAX_PATCHED_ROM_BYTES;
+  if (!Number.isSafeInteger(targetSize) || targetSize < 0 || targetSize > maxOut) {
+    throw new Error(
+      `Invalid BPS patch: target size (${targetSize} bytes) exceeds safety limit (${maxOut} bytes).`
+    );
+  }
 
   if (offset + metadataSize > footerOffset) {
     throw new Error('Invalid BPS patch: metadata extends past patch body.');
@@ -179,7 +200,11 @@ export function applyBpsPatch(source: Uint8Array, patch: Uint8Array): BpsPatchRe
   };
 }
 
-export function applyUpsPatch(source: Uint8Array, patch: Uint8Array): BpsPatchResult {
+export function applyUpsPatch(
+  source: Uint8Array,
+  patch: Uint8Array,
+  options?: PatchApplyOptions
+): BpsPatchResult {
   if (patch.length < 18) {
     throw new Error('Invalid UPS patch: file is too small.');
   }
@@ -205,9 +230,13 @@ export function applyUpsPatch(source: Uint8Array, patch: Uint8Array): BpsPatchRe
   const readVarInt = (): number => {
     let data = 0;
     let shift = 1;
+    let steps = 0;
     while (true) {
       if (offset >= footerOffset) {
         throw new Error('Invalid UPS patch: unexpected end of patch stream.');
+      }
+      if (++steps > 8) {
+        throw new Error('Invalid UPS patch: varint overflow.');
       }
       const x = patch[offset++];
       data += (x & 0x7f) * shift;
@@ -220,6 +249,13 @@ export function applyUpsPatch(source: Uint8Array, patch: Uint8Array): BpsPatchRe
 
   const sourceSize = readVarInt();
   const targetSize = readVarInt();
+
+  const maxOut = options?.maxOutputBytes ?? MAX_PATCHED_ROM_BYTES;
+  if (!Number.isSafeInteger(targetSize) || targetSize < 0 || targetSize > maxOut) {
+    throw new Error(
+      `Invalid UPS patch: target size (${targetSize} bytes) exceeds safety limit (${maxOut} bytes).`
+    );
+  }
 
   const actualSourceCrc = computeCrc32(source);
   if (source.length !== sourceSize || actualSourceCrc !== expectedSourceCrc) {
@@ -234,6 +270,9 @@ export function applyUpsPatch(source: Uint8Array, patch: Uint8Array): BpsPatchRe
   let outputOffset = 0;
   while (offset < footerOffset) {
     outputOffset += readVarInt();
+    if (outputOffset > targetSize) {
+      throw new Error('Invalid UPS patch: skip offset exceeds target size.');
+    }
     while (offset < footerOffset) {
       const xorByte = patch[offset++];
       if (xorByte === 0) {
@@ -263,13 +302,17 @@ export function applyUpsPatch(source: Uint8Array, patch: Uint8Array): BpsPatchRe
   };
 }
 
-export function applyRomPatch(source: Uint8Array, patch: Uint8Array): BpsPatchResult {
+export function applyRomPatch(
+  source: Uint8Array,
+  patch: Uint8Array,
+  options?: PatchApplyOptions
+): BpsPatchResult {
   if (patch.length >= 4) {
     if (patch[0] === 0x42 && patch[1] === 0x50 && patch[2] === 0x53 && patch[3] === 0x31) {
-      return applyBpsPatch(source, patch);
+      return applyBpsPatch(source, patch, options);
     }
     if (patch[0] === 0x55 && patch[1] === 0x50 && patch[2] === 0x53 && patch[3] === 0x31) {
-      return applyUpsPatch(source, patch);
+      return applyUpsPatch(source, patch, options);
     }
   }
   throw new Error('Unsupported patch format. Expected a .bps (BPS1) or .ups (UPS1) patch file.');

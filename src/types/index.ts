@@ -14,6 +14,17 @@ export interface Game {
   cover?: string;
   customCover?: string;
   crc32?: string;
+  sha256?: string;
+  gameCode?: string;
+  makerCode?: string;
+  revisionLabel?: string;
+  hasRtc?: boolean;
+  launchMode?: 'original' | 'enhanced';
+  enhancedFileName?: string;
+  enhancedCrc32?: string;
+  enhancedSha256?: string;
+  hasEnhancedCopy?: boolean;
+  hasPreviousEnhancedCopy?: boolean;
 }
 
 export interface SaveSlot {

@@ -52,7 +52,7 @@ test('emulator player avoids per-frame rewind serialization overhead and exposes
   assert.match(html, /window\.getMeasuredFps=function/);
 });
 
-test('emulator player generates valid JS and wires WebGL HDR 3D relief shader safely', async () => {
+test('emulator player generates valid JS and wires Tier 1 WebGL renderer safely', async () => {
   const { buildPlayerHtml } = await import('../src/services/emulator/playerBridge.ts');
   const htmlDefault = buildPlayerHtml('gba', 'rom.gba', 'Golden Sun');
   const match = htmlDefault.match(/<div id="game"><\/div><script>([\s\S]*?)<\/script><script src=/);
@@ -61,27 +61,29 @@ test('emulator player generates valid JS and wires WebGL HDR 3D relief shader sa
 
   assert.match(htmlDefault, /window\._hdr3dEnabled=false;/);
   assert.match(htmlDefault, /window\.setHdr3dShader=function/);
+  assert.match(htmlDefault, /window\.setRendererConfig=function/);
+  assert.match(htmlDefault, /window\.getRendererDiagnostics=function/);
   assert.match(htmlDefault, /ev\.data\.type==="ejs-set-hdr3d"/);
+  assert.match(htmlDefault, /ev\.data\.type==="ejs-set-renderer-config"/);
   assert.match(htmlDefault, /nextAttrs\.preserveDrawingBuffer=true;/);
   assert.match(htmlDefault, /c\.dataset&&c\.dataset\.rsShaderOverlay==="1".*continue/);
   assert.match(htmlDefault, /window\._destroyHdr3dShader\(\)/);
-  assert.match(htmlDefault, /acesFilm\(/);
-  assert.match(htmlDefault, /_probeRtcSupport/);
-  assert.match(htmlDefault, /u_sunDir/);
+  assert.ok(!/acesFilm\(/.test(htmlDefault), 'legacy washed-out ACES tone-mapping must be removed');
+  assert.ok(!/abs\(v-0\.47\)/.test(htmlDefault), 'screen-Y fake DoF heuristic must be removed');
 
   const htmlEnabled = buildPlayerHtml('gba', 'rom.gba', 'Golden Sun', { hdr3d: true });
   assert.match(htmlEnabled, /window\._hdr3dEnabled=true;/);
 });
 
-test('HDR 3D shader toggle is wired across App, SettingsModal, and InGameView', () => {
+test('Tier 1 renderer controls are wired across App, SettingsModal, and InGameView', () => {
   const root = path.resolve('.');
   const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(root, 'src/components/modals/SettingsModal.tsx'), 'utf8');
   const inGameSrc = fs.readFileSync(path.join(root, 'src/components/emulator/InGameView.tsx'), 'utf8');
 
-  assert.match(appSrc, /hdr3d:\s*false/);
-  assert.match(appSrc, /key === 'hdr3d'/);
-  assert.match(settingsSrc, /key:\s*'hdr3d'/);
-  assert.match(inGameSrc, /shaders\.hdr3d/);
-  assert.match(inGameSrc, /ejs-set-hdr3d/);
+  assert.match(appSrc, /visualMode:\s*'original'/);
+  assert.match(appSrc, /updateShaderPatch/);
+  assert.match(settingsSrc, /Pixel Enhanced/);
+  assert.match(inGameSrc, /ejs-set-renderer-config/);
+  assert.match(inGameSrc, /toggleVisualModeAb/);
 });

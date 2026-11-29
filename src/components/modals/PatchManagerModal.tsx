@@ -507,7 +507,7 @@ export const PatchManagerModal: React.FC<PatchManagerModalProps> = ({
                   htmlFor="update-target-game"
                   className="text-[11px] font-black uppercase tracking-wider opacity-85 block"
                 >
-                  Or Update Existing Game (Keep Saves & Art)
+                  Or Install as Derived Enhanced Copy (Original ROM Preserved)
                 </label>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <select

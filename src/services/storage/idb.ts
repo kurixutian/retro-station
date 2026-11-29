@@ -53,6 +53,9 @@ export const idbDeleteGameData = async (gameId: string): Promise<void> => {
   const keys = [
     gameId,
     `rom:${gameId}`,
+    `enhanced:${gameId}`,
+    `enhanced_prev:${gameId}`,
+    `enhanced_tmp:${gameId}`,
     `srm:${gameId}`,
     `rtc:${gameId}`,
     `autosave:${gameId}`,

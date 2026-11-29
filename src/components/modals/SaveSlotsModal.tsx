@@ -6,6 +6,11 @@ import { ModalShell } from '../common/ModalShell';
 import { getGameDisplayTitle } from '../../constants/cores';
 import { createEmptySlotsForGame } from '../../services/storage/saveSlots';
 import { autoFetchAndCacheBoxart, BoxartSearchCandidate, searchOnlineBoxartCandidates } from '../../services/boxartResolver';
+import type { ResolvedRuntimeEnhancement } from '../../services/profileManager';
+import {
+  installBundleFromZipBytes,
+  resolveRuntimeEnhancementForRom,
+} from '../../services/profileManager';
 
 // Resize + compress a picked image into a small data URL (WebP, ~30-60KB).
 const processArtworkFile = (file: File): Promise<string> =>
@@ -59,6 +64,10 @@ interface SaveSlotsModalProps {
   initialMode?: 'save' | 'load' | null;
   onChangeArtwork?: (gameId: string, dataUrl: string | null) => void;
   onOpenPatcher?: (game: Game) => void;
+  onSetLaunchMode?: (gameId: string, mode: 'original' | 'enhanced') => void;
+  onRollbackEnhanced?: (gameId: string) => void;
+  onProfilesUpdated?: () => void;
+  showToast?: (msg: string) => void;
 }
 
 // Grows the slot list: always show base slots; when every visible slot is
@@ -95,6 +104,10 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
   initialMode = null,
   onChangeArtwork,
   onOpenPatcher,
+  onSetLaunchMode,
+  onRollbackEnhanced,
+  onProfilesUpdated,
+  showToast,
 }) => {
   const [confirmDeleteRom, setConfirmDeleteRom] = useState(false);
   const [confirmAction, setConfirmAction] = useState<{ type: 'load' | 'overwrite'; slot: number } | null>(null);
@@ -111,8 +124,32 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
   const [artSearching, setArtSearching] = useState(false);
   const [artCustomUrl, setArtCustomUrl] = useState('');
   const [manageMenuOpen, setManageMenuOpen] = useState(false);
+  const [profileMatch, setProfileMatch] = useState<ResolvedRuntimeEnhancement | null>(null);
   const artInputRef = useRef<HTMLInputElement | null>(null);
+  const packInputRef = useRef<HTMLInputElement | null>(null);
   const manageMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || !targetGame?.real) {
+      setProfileMatch(null);
+      return;
+    }
+    let cancelled = false;
+    resolveRuntimeEnhancementForRom({
+      platform: targetGame.shortSystem?.toLowerCase(),
+      sha256: targetGame.sha256,
+      gameCode: targetGame.gameCode,
+    })
+      .then((res) => {
+        if (!cancelled) setProfileMatch(res);
+      })
+      .catch(() => {
+        if (!cancelled) setProfileMatch(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, targetGame?.id, targetGame?.sha256, targetGame?.gameCode, targetGame?.shortSystem]);
 
   useEffect(() => {
     if (!manageMenuOpen) return;
@@ -397,6 +434,86 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
             )}
           </div>
         </div>
+
+        {/* Enhancement / Launch Mode & Profile Bar */}
+        {targetGame.real && (
+          <div
+            className={`mt-3 p-2.5 rounded-xl border text-[11px] space-y-2 ${
+              theme?.isLight ? 'bg-stone-200/70 border-stone-300 text-stone-800' : 'bg-zinc-900/70 border-zinc-800 text-zinc-300'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-bold truncate">
+                  ROM Identity: {targetGame.gameCode || targetGame.shortSystem}
+                  {targetGame.sha256 ? ` • ${targetGame.sha256.slice(0, 10)}…` : ''}
+                </div>
+                <div className="opacity-75 truncate">
+                  {profileMatch?.profile
+                    ? `${profileMatch.status === 'compatible' ? 'Verified' : 'Mismatch'}: ${profileMatch.profile.gameId} v${profileMatch.profile.profileVersion}`
+                    : 'No profile installed (Tier 1 & HD-2D Diorama available)'}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <input
+                  ref={packInputRef}
+                  type="file"
+                  accept=".zip"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f) return;
+                    try {
+                      const bytes = new Uint8Array(await f.arrayBuffer());
+                      const res = await installBundleFromZipBytes(bytes);
+                      if (!res.ok) {
+                        showToast?.(res.error || 'Invalid profile/pack archive');
+                      } else {
+                        showToast?.('Installed verified profile/scene pack');
+                        onProfilesUpdated?.();
+                      }
+                    } catch {
+                      showToast?.('Failed to import pack archive');
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => packInputRef.current?.click()}
+                  className="px-2 py-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300 font-bold text-[10px]"
+                >
+                  Import Pack (.zip)
+                </button>
+              </div>
+            </div>
+            {targetGame.hasEnhancedCopy && onSetLaunchMode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-black/10">
+                <span className="font-semibold">
+                  Launch Source: {targetGame.launchMode === 'enhanced' ? 'Enhanced Copy' : 'Original ROM'}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onSetLaunchMode(targetGame.id, targetGame.launchMode === 'enhanced' ? 'original' : 'enhanced')}
+                    className="px-2 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 font-bold text-[10px]"
+                  >
+                    Switch to {targetGame.launchMode === 'enhanced' ? 'Original' : 'Enhanced'}
+                  </button>
+                  {targetGame.hasPreviousEnhancedCopy && onRollbackEnhanced && (
+                    <button
+                      type="button"
+                      onClick={() => onRollbackEnhanced(targetGame.id)}
+                      className="px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-300 font-bold text-[10px]"
+                    >
+                      Rollback
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* In-Modal Destructive ROM Delete Confirmation Banner */}
         {confirmDeleteRom && (
