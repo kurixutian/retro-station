@@ -63,6 +63,11 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [report, setReport] = useState<SyncReport>(getSyncReport());
   const [clientIdInput, setClientIdInput] = useState<string>(getCustomGoogleClientId() || '');
   const [romSyncOn, setRomSyncOn] = useState<boolean>(() => isRomSyncEnabled());
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [user?.picture]);
 
   // Manual Backup state
   const [backupBusy, setBackupBusy] = useState(false);
@@ -210,8 +215,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       const otherCount = keys.length - romCount;
       setBackupMsg(
         nativeLocation
-          ? `Saved to ${nativeLocation} (${romCount} ROM(s), ${otherCount} save(s)).`
-          : `Prepared ${fileName} (${romCount} ROM(s), ${otherCount} save item(s), ${backup.lists.retro_games?.length || 0} game(s)).`
+          ? `Saved to ${nativeLocation} (${otherCount} save/state item(s), ROMs excluded).`
+          : `Prepared ${fileName} (${otherCount} save item(s), ${backup.lists.retro_games?.length || 0} game(s)).`
       );
       showToast(nativeLocation ? `Saved ${fileName}` : 'Backup file ready!');
     } catch (e: any) {
@@ -262,7 +267,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
         setBackupMsg(`Restore error: ${res.error || 'invalid file'}`);
       }
     } catch (err: any) {
-      setBackupMsg(`Restore error: ${err?.message || 'could not read file'}`);
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+      setBackupMsg(`Restore error (${sizeMb} MB): ${err?.message || 'could not read file'}`);
     } finally {
       setBackupBusy(false);
     }
@@ -347,16 +353,24 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               }`}>
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    {user.picture ? (
+                    {user.picture && !avatarError ? (
                       <img
                         src={user.picture}
                         alt={user.name || 'User'}
-                        className="w-10 h-10 rounded-full border border-emerald-500/40 shrink-0"
+                        className="w-10 h-10 rounded-full border border-emerald-500/40 shrink-0 object-cover"
                         referrerPolicy="no-referrer"
+                        onError={() => setAvatarError(true)}
                       />
                     ) : (
-                      <div className="w-10 h-10 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-500 font-black text-sm shrink-0">
-                        {(user.name || user.email || 'G')[0].toUpperCase()}
+                      <div className="w-10 h-10 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 font-black text-sm shrink-0">
+                        {(() => {
+                          const raw = (user.name || user.email || 'G').trim();
+                          const parts = raw.split(/\s+/).filter(Boolean);
+                          if (parts.length >= 2) {
+                            return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+                          }
+                          return raw.slice(0, 2).toUpperCase();
+                        })()}
                       </div>
                     )}
                     <div className="min-w-0">

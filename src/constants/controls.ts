@@ -1,4 +1,4 @@
-import { PadLayout } from '../types';
+import type { PadLayout } from '../types';
 
 export const EMU_INPUT_MAP: Record<string, number> = {
   actionB: 0, // RetroArch B
@@ -84,6 +84,37 @@ export const DEFAULT_LANDSCAPE_PAD_LAYOUT: PadLayout = {
   start: { x: 0.95, y: 0.90, s: 1 }
 };
 
+export const DEFAULT_NDS_PAD_LAYOUT: PadLayout = {
+  transport: { x: 0.5, y: 0.12, s: 0.92 },
+  dpad: { x: 0.22, y: 0.48, s: 0.94 },
+  actions: { x: 0.78, y: 0.48, s: 0.94 },
+  system: { x: 0.5, y: 0.84, s: 0.92 },
+  screen: { x: 0.5, y: 0.5, s: 1 },
+  btnL: { x: 0.14, y: 0.12, s: 0.92 },
+  btnR: { x: 0.86, y: 0.12, s: 0.92 },
+  select: { x: 0.39, y: 0.84, s: 0.92 },
+  start: { x: 0.61, y: 0.84, s: 0.92 }
+};
+
+export const DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT: PadLayout = {
+  transport: { x: 0.5, y: 0.95, s: 0.9 },
+  dpad: { x: 0.11, y: 0.52, s: 0.94 },
+  actions: { x: 0.89, y: 0.52, s: 0.94 },
+  system: { x: 0.5, y: 0.88, s: 0.9 },
+  screen: { x: 0.5, y: 0.5, s: 1 },
+  btnL: { x: 0.06, y: 0.14, s: 0.92 },
+  btnR: { x: 0.94, y: 0.14, s: 0.92 },
+  select: { x: 0.07, y: 0.88, s: 0.9 },
+  start: { x: 0.93, y: 0.88, s: 0.9 }
+};
+
+export function getDefaultPadLayout(isLandscape = false, systemKey?: string): PadLayout {
+  if (systemKey === 'nds') {
+    return isLandscape ? DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT : DEFAULT_NDS_PAD_LAYOUT;
+  }
+  return isLandscape ? DEFAULT_LANDSCAPE_PAD_LAYOUT : DEFAULT_PAD_LAYOUT;
+}
+
 export const PAD_LABELS: Record<keyof PadLayout, string> = {
   screen: 'Game Screen',
   transport: 'Pause / Rewind / Speed',
@@ -109,7 +140,7 @@ function notifyCloudSync(_key: string): void {
 }
 
 function getPrefix(systemKey?: string): string {
-  return 'retro';
+  return systemKey === 'nds' ? 'retro_nds' : 'retro';
 }
 
 export function getLayoutNames(isLandscape = false, systemKey?: string): Record<LayoutSlot, string> {
@@ -160,7 +191,10 @@ export function setActiveSlot(isLandscape: boolean, slot: LayoutSlot, systemKey?
 
 export function loadPadLayout(isLandscape = false, slot?: LayoutSlot, systemKey?: string): PadLayout {
   const currentSlot = slot ?? getActiveSlot(isLandscape, systemKey);
-  const defaultLayout = isLandscape ? DEFAULT_LANDSCAPE_PAD_LAYOUT : DEFAULT_PAD_LAYOUT;
+  const isNds = systemKey === 'nds';
+  const defaultLayout = isNds
+    ? (isLandscape ? DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT : DEFAULT_NDS_PAD_LAYOUT)
+    : (isLandscape ? DEFAULT_LANDSCAPE_PAD_LAYOUT : DEFAULT_PAD_LAYOUT);
 
   try {
     const p = getPrefix(systemKey);
@@ -178,7 +212,7 @@ export function loadPadLayout(isLandscape = false, slot?: LayoutSlot, systemKey?
       if (!saved && currentSlot === 1) {
         saved = JSON.parse(
           localStorage.getItem(`${p}_pad_layout_portrait`) ||
-          localStorage.getItem('retro_pad_layout') ||
+          (!isNds ? localStorage.getItem('retro_pad_layout') : null) ||
           'null'
         );
       }
@@ -202,7 +236,9 @@ export function savePadLayout(isLandscape: boolean, slot: LayoutSlot, layout: Pa
         localStorage.setItem(`${p}_pad_layout_landscape`, JSON.stringify(layout));
       } else {
         localStorage.setItem(`${p}_pad_layout_portrait`, JSON.stringify(layout));
-        localStorage.setItem('retro_pad_layout', JSON.stringify(layout));
+        if (!systemKey || systemKey !== 'nds') {
+          localStorage.setItem('retro_pad_layout', JSON.stringify(layout));
+        }
       }
     }
   } catch (e) {}

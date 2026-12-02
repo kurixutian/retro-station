@@ -5,24 +5,34 @@ export interface CoreInfo {
   badgeColor: string;
 }
 
+export const isNdsCore = (core?: string | null): boolean =>
+  core === 'nds' || core === 'melonds' || core === 'desmume' || core === 'desmume2015';
+
 export const CORE_MAP: Record<string, CoreInfo> = {
   gb: { core: 'gambatte', system: 'Game Boy', shortSystem: 'GB', badgeColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
   gbc: { core: 'gambatte', system: 'Game Boy Color', shortSystem: 'GBC', badgeColor: 'bg-teal-500/20 text-teal-300 border-teal-500/40' },
   gba: { core: 'mgba', system: 'Game Boy Advance', shortSystem: 'GBA', badgeColor: 'bg-sky-500/20 text-sky-300 border-sky-500/40' },
+  nds: { core: 'desmume2015', system: 'Nintendo DS', shortSystem: 'NDS', badgeColor: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
 };
 
 export const EJS_CORES: Record<string, string> = {
   gambatte: 'gb',
   mgba: 'gba',
+  melonds: 'desmume2015',
+  desmume: 'desmume2015',
+  desmume2015: 'desmume2015',
+  nds: 'desmume2015',
 };
 
 export const LIBRETRO_SYSTEM_MAP: Record<string, string> = {
   gb: 'Nintendo - Game Boy',
   gbc: 'Nintendo - Game Boy Color',
   gba: 'Nintendo - Game Boy Advance',
+  nds: 'Nintendo - Nintendo DS',
 };
 
 export const coreRatio = (core: string, isLandscape: boolean = false): number => {
+  if (isNdsCore(core)) return 2 / 3;
   return ({ gambatte: 10 / 9, mgba: 3 / 2 }[core] || 10 / 9);
 };
 
@@ -68,6 +78,8 @@ export function getLibretroSystem(game: any): string | null {
       ? 'Nintendo - Game Boy Color'
       : game.shortSystem === 'GBA'
       ? 'Nintendo - Game Boy Advance'
+      : game.shortSystem === 'NDS' || isNdsCore(game.core)
+      ? 'Nintendo - Nintendo DS'
       : game.shortSystem === 'GB'
       ? 'Nintendo - Game Boy'
       : game.shortSystem === 'NES'

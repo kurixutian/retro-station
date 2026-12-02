@@ -784,7 +784,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     Your Cartridge Shelf is Empty
                   </h3>
                   <p className={`text-xs leading-relaxed ${theme.isLight ? 'text-[#575654]' : 'text-[#8e8e93]'}`}>
-                    Insert your personal game backup files (<span className={`font-mono ${theme.isLight ? 'text-[#121214]' : 'text-[#f4f4f6]'}`}>.gb, .gbc, .gba, .zip</span>) to play instantly in browser with CRT shaders and battery saves.
+                    Insert your personal game backup files (<span className={`font-mono ${theme.isLight ? 'text-[#121214]' : 'text-[#f4f4f6]'}`}>.gb, .gbc, .gba, .nds, .zip</span>) to play instantly in browser with CRT shaders and battery saves.
                   </p>
                 </div>
                 <div className="flex flex-col sm:flex-row items-center gap-2.5 w-full justify-center">
@@ -929,7 +929,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   }`}
                 >
                   <Plus className={`w-4 h-4 group-hover:text-emerald-500 ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`} />
-                  <span className="text-xs font-bold">Insert New Cartridge (.gb, .gbc, .gba, .zip, .rar)</span>
+                  <span className="text-xs font-bold">Insert New Cartridge (.gb, .gbc, .gba, .nds, .zip, .rar)</span>
                 </button>
               </div>
             ) : binderView === 'grid-3' ? (
@@ -996,7 +996,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </div>
                   <span className={`text-xs font-bold ${theme.isLight ? 'text-zinc-900' : 'text-zinc-200'}`}>Insert New Cartridge</span>
                   <span className={`text-[10px] text-center leading-tight ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`}>
-                    .gb, .gbc, .gba, .zip, .rar
+                    .gb, .gbc, .gba, .nds, .zip, .rar
                   </span>
                 </button>
               </div>

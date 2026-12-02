@@ -18,12 +18,14 @@
 //     files from Drive.
 // ============================================================================
 
+import { gzipSync, gunzipSync } from 'fflate';
 import { idbGet, idbPut, idbDelete, idbGetAllKeys } from './services/storage/idb';
 import {
   base64ToUint8Array as base64ToUint8,
   uint8ArrayToBase64 as uint8ToBase64,
   normalizeBinaryData,
 } from './services/storage/binary';
+import { isDsv, dsvToRawSrm } from './services/emulator/ndsSaveFormat';
 import {
   TOMBSTONES_DRIVE_FILENAME,
   DEMO_GAME_IDS,
@@ -120,7 +122,7 @@ const SYNC_META_KEY = 'retro_sync_meta';
 const DELETED_GAMES_KEY = 'retro_deleted_games';
 
 // Per-item size caps (visible in the sync report; no silent skips)
-const CAP_STATE_BYTES = 10 * 1024 * 1024; // 10 MB state payload
+const CAP_STATE_BYTES = 25 * 1024 * 1024; // 25 MB state payload (covers uncompressed 19.2 MB melonDS states)
 const CAP_SRAM_BYTES = 5 * 1024 * 1024;   // 5 MB SRAM/RTC bytes
 const CAP_COVER_BYTES = 1024 * 1024;      // 1 MB cover data URL
 const CAP_ROM_BYTES = 150 * 1024 * 1024;  // 150 MB per ROM binary (covers SNES/Genesis comfortably)
@@ -863,6 +865,14 @@ const isItemKey = (key: string) =>
 function gameIdFromItemKey(key: string): string | null {
   if (key.startsWith('state:')) {
     const parts = key.split(':');
+    if (
+      parts.length >= 4 &&
+      (parts[parts.length - 2] === 'melonds' ||
+        parts[parts.length - 2] === 'native-melondsds' ||
+        parts[parts.length - 2] === 'wasm-desmume2015')
+    ) {
+      return parts.slice(1, parts.length - 2).join(':') || null;
+    }
     return parts.length > 2 ? parts.slice(1, parts.length - 1).join(':') : parts[1] || null;
   }
   if (key.startsWith('srm:') || key.startsWith('rtc:') || key.startsWith('cover:')) {
@@ -1745,21 +1755,43 @@ function prepareDrivePayload(
         size: biggest,
       };
     }
-    if (emuBytes) serializable.emuStateBase64 = uint8ToBase64(emuBytes);
+    if (emuBytes) {
+      if (emuBytes.length > 2 * 1024 * 1024) {
+        serializable.emuStateBase64 = uint8ToBase64(gzipSync(emuBytes, { level: 6 }));
+        serializable.emuStateGzip = true;
+      } else {
+        serializable.emuStateBase64 = uint8ToBase64(emuBytes);
+      }
+    }
     if (stateBytes) {
-      serializable.stateData = {
-        ...(serializable.stateData || {}),
-        emuStateBase64: uint8ToBase64(stateBytes),
-      };
+      if (stateBytes.length > 2 * 1024 * 1024) {
+        serializable.stateData = {
+          ...(serializable.stateData || {}),
+          emuStateBase64: uint8ToBase64(gzipSync(stateBytes, { level: 6 })),
+          emuStateGzip: true,
+        };
+      } else {
+        serializable.stateData = {
+          ...(serializable.stateData || {}),
+          emuStateBase64: uint8ToBase64(stateBytes),
+        };
+      }
     }
     const jsonString = JSON.stringify(serializable);
     return { ok: true, jsonString, size: jsonString.length };
   }
 
   if (isBinaryKey(key)) {
-    const bytes = normalizeBinaryData(localVal);
+    let bytes = normalizeBinaryData(localVal);
     if (!bytes || bytes.length === 0) {
       return { ok: false, reason: 'empty or unrecognized binary' };
+    }
+    if (key.startsWith('srm:') && isDsv(bytes)) {
+      try {
+        bytes = dsvToRawSrm(bytes);
+      } catch (err: any) {
+        return { ok: false, reason: `invalid NDS .dsv save: ${err?.message || err}` };
+      }
     }
     if (bytes.length > CAP_SRAM_BYTES) {
       return {
@@ -1970,13 +2002,17 @@ async function applyPulledItem(
   if (isStateLikeKey(rKey)) {
     if (!data || typeof data !== 'object') return;
     if (data.emuStateBase64) {
-      data.emuState = base64ToUint8(data.emuStateBase64);
+      const decoded = base64ToUint8(data.emuStateBase64);
+      data.emuState = data.emuStateGzip ? gunzipSync(decoded) : decoded;
+      delete data.emuStateGzip;
     } else if (data.emuState) {
       const repaired = normalizeBinaryData(data.emuState);
       if (repaired) data.emuState = repaired;
     }
     if (data.stateData?.emuStateBase64) {
-      data.stateData.emuState = base64ToUint8(data.stateData.emuStateBase64);
+      const decoded = base64ToUint8(data.stateData.emuStateBase64);
+      data.stateData.emuState = data.stateData.emuStateGzip ? gunzipSync(decoded) : decoded;
+      delete data.stateData.emuStateGzip;
     } else if (data.stateData?.emuState) {
       const repaired = normalizeBinaryData(data.stateData.emuState);
       if (repaired) data.stateData.emuState = repaired;
@@ -1989,10 +2025,18 @@ async function applyPulledItem(
   }
 
   if (isBinaryKey(rKey)) {
-    const bytes = normalizeBinaryData(data);
+    let bytes = normalizeBinaryData(data);
     if (!bytes || bytes.length === 0) {
       skipped.push({ key: rKey, size: 0, reason: 'corrupt or empty binary on Drive' });
       return;
+    }
+    if (rKey.startsWith('srm:') && isDsv(bytes)) {
+      try {
+        bytes = dsvToRawSrm(bytes);
+      } catch (err: any) {
+        skipped.push({ key: rKey, size: bytes.length, reason: `corrupt NDS .dsv save on Drive: ${err?.message || err}` });
+        return;
+      }
     }
     await idbPut(rKey, bytes);
     if (rKey.startsWith('srm:')) {

@@ -51,6 +51,8 @@ export function buildPlayerHtml(
       ? options.rendererQuality
       : DEFAULT_RENDERER_QUALITY;
   const frameContract = getFrameContract(core, resolvedTier1.coreColorCorrection);
+  const isNds = core === 'nds' || core === 'melonds' || core === 'desmume' || core === 'desmume2015';
+  const effectiveCore = isNds ? 'desmume2015' : core;
   const isGba = frameContract.core === 'gba';
   const coreOptsJson = isGba
     ? frameContract.coreColorCorrection
@@ -62,7 +64,7 @@ export function buildPlayerHtml(
     '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">' +
     '<style>' +
     'html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none}' +
-    '#game{width:100%;height:100%}' +
+    '#game{width:100%;height:100%}canvas{image-rendering:pixelated;touch-action:none}' +
     '.ejs_virtualGamepad_parent,.ejs_virtualGamepad_parent *,' +
     '.ejs_virtualGamepad_top,.ejs_virtualGamepad_bottom,.ejs_virtualGamepad_left,.ejs_virtualGamepad_right,' +
     '.ejs_dpad_main,.ejs_dpad_vertical,.ejs_dpad_horizontal,' +
@@ -72,6 +74,14 @@ export function buildPlayerHtml(
     'width:0!important;height:0!important;overflow:hidden!important}' +
     '</style></head><body>' +
     '<div id="game"></div><script>' +
+    'var _isNds=' + (isNds ? 'true' : 'false') + ';' +
+    'var _canThread=(typeof window.SharedArrayBuffer==="function"&&window.crossOriginIsolated===true&&!/[?&]nothread=1/.test(parent.location.search));' +
+    'var _initFrameskip=_isNds?(_canThread?"1":"2"):"0";' +
+    'var _curFrameskip=_isNds?(_canThread?1:2):0;' +
+    'var _ndsCores=_canThread?"2":"1";' +
+    (isNds
+      ? 'if(/[?&]debug=1/.test(parent.location.search)){(function(){var d=document.createElement("div");d.style.cssText="position:fixed;left:0;top:0;right:0;max-height:40%;overflow:hidden;z-index:99999;pointer-events:none;background:rgba(0,0,0,.75);color:#0f0;font:10px monospace;white-space:pre-wrap";var L=["threads="+_canThread+" isolated="+window.crossOriginIsolated];var r=function(){d.textContent=L.slice(-12).join("\\n")+"\\nfps="+(window.getMeasuredFps?window.getMeasuredFps():0)+" skip="+_curFrameskip};var a=function(m){L.push(String(m).slice(0,160));r()};window.addEventListener("error",function(e){a("ERR "+e.message)});window.addEventListener("unhandledrejection",function(e){a("REJ "+(e.reason&&e.reason.message||e.reason))});document.addEventListener("DOMContentLoaded",function(){document.body.appendChild(d);r()});setInterval(r,1000)})()}'
+      : '') +
     '(function(){' +
     '  var origGetCtx=HTMLCanvasElement.prototype.getContext;' +
     '  if(typeof origGetCtx==="function"){' +
@@ -81,7 +91,9 @@ export function buildPlayerHtml(
     '        if(attrs&&typeof attrs==="object"){' +
     '          for(var k in attrs){if(Object.prototype.hasOwnProperty.call(attrs,k))nextAttrs[k]=attrs[k];}' +
     '        }' +
-    '        nextAttrs.preserveDrawingBuffer=true;' +
+    (isNds
+      ? '        nextAttrs.alpha=false;nextAttrs.depth=false;nextAttrs.stencil=false;nextAttrs.antialias=false;nextAttrs.powerPreference="high-performance";nextAttrs.preserveDrawingBuffer=false;'
+      : '        nextAttrs.preserveDrawingBuffer=true;') +
     '        return origGetCtx.call(this,type,nextAttrs);' +
     '      }' +
     '      return origGetCtx.apply(this,arguments);' +
@@ -89,24 +101,32 @@ export function buildPlayerHtml(
     '  }' +
     '})();' +
     'window.EJS_player="#game";' +
-    'window.EJS_core=' + JSON.stringify(core) + ';' +
+    'window.EJS_core=' + JSON.stringify(effectiveCore) + ';' +
     'window.EJS_gameUrl=' + JSON.stringify(romUrl) + ';' +
     'window.EJS_gameName=' + JSON.stringify(title || 'game') + ';' +
     'window.EJS_pathtodata="https://cdn.emulatorjs.org/stable/data/";' +
     'window.EJS_startOnLoaded=true;' +
-    'window.EJS_fixedSaveInterval=10000;' +
+    (isNds ? 'window.EJS_threads=_canThread;window.EJS_rewindEnabled=false;' : '') +
+    'window.EJS_fixedSaveInterval=' + (isNds ? '45000' : '10000') + ';' +
     'window.EJS_VirtualGamepadSettings=[];' +
-    'window.EJS_coreOpts=' + coreOptsJson + ';' +
-    'window.EJS_defaultOptions={"virtual-gamepad":"disabled","settings.virtual-gamepad":"disabled","ff-ratio":"2","rewindEnabled":"enabled"};' +
+    'window.EJS_coreOpts=' + (isNds
+      ? 'JSON.stringify({desmume_frameskip:_initFrameskip,desmume_cpu_mode:"jit",desmume_advanced_timing:"enabled",desmume_num_cores:_ndsCores,desmume_internal_resolution:"256x192",desmume_pointer_type:"touch",desmume_pointer_mouse:"enabled",desmume_gfx_edgemark:"disabled",desmume_gfx_linehack:"disabled",desmume_gfx_txthack:"disabled",desmume_screens_layout:"top/bottom",desmume_screens_gap:"0"})'
+      : coreOptsJson) + ';' +
+    'window.EJS_defaultOptions=' + (isNds
+      ? '{"vsync":"disabled","virtual-gamepad":"disabled","settings.virtual-gamepad":"disabled","ff-ratio":"2","rewindEnabled":"disabled","settings.rewindEnabled":"disabled","rewind-granularity":"0","retroarch_core":"desmume2015","desmume_cpu_mode":"jit","desmume_advanced_timing":"enabled","desmume_internal_resolution":"256x192","desmume_pointer_type":"touch","desmume_pointer_mouse":"enabled","desmume_gfx_edgemark":"disabled","desmume_gfx_linehack":"disabled","desmume_gfx_txthack":"disabled","desmume_screens_layout":"top/bottom","desmume_screens_gap":"0"}'
+      : '{"virtual-gamepad":"disabled","settings.virtual-gamepad":"disabled","ff-ratio":"2","rewindEnabled":"enabled"}') + ';' +
+    (isNds
+      ? 'window.EJS_defaultOptions.ejs_threads=_canThread?"enabled":"disabled";window.EJS_defaultOptions.desmume_frameskip=_initFrameskip;window.EJS_defaultOptions["settings.desmume_frameskip"]=_initFrameskip;window.EJS_defaultOptions.desmume_num_cores=_ndsCores;'
+      : '') +
     'window.EJS_retroarchOpts=[' +
     '  {name:"video_font_enable",default:false,isString:false},' +
     '  {name:"notification_show_fast_forward",default:false,isString:false},' +
     '  {name:"fastforward_frameskip",default:true,isString:false},' +
     '  {name:"fastforward_ratio",default:0.0,isString:false},' +
     '  {name:"input_poll_type_behavior",default:2,isString:false},' +
-    '  {name:"rewind_enable",default:true,isString:false},' +
-    '  {name:"rewind_granularity",default:6,isString:false},' +
-    '  {name:"rewind_buffer_size",default:20,isString:false}' +
+    '  {name:"rewind_enable",default:' + (isNds ? 'false' : 'true') + ',isString:false},' +
+    '  {name:"rewind_granularity",default:' + (isNds ? '0' : '6') + ',isString:false},' +
+    '  {name:"rewind_buffer_size",default:' + (isNds ? '0' : '20') + ',isString:false}' +
     '];' +
     'var _realGM=undefined;' +
     'Object.defineProperty(window,"EJS_GameManager",{' +
@@ -125,9 +145,9 @@ export function buildPlayerHtml(
     '        cfg+="fastforward_frameskip = true\\n";' +
     '        cfg+="fastforward_ratio = 0.0\\n";' +
     '        cfg+="input_poll_type_behavior = 2\\n";' +
-    '        cfg+="rewind_enable = \\"true\\"\\n";' +
-    '        cfg+="rewind_granularity = \\"6\\"\\n";' +
-    '        cfg+="rewind_buffer_size = \\"20\\"\\n";' +
+    '        cfg+="rewind_enable = \\"' + (isNds ? 'false' : 'true') + '\\"\\n";' +
+    '        cfg+="rewind_granularity = \\"' + (isNds ? '0' : '6') + '\\"\\n";' +
+    '        cfg+="rewind_buffer_size = \\"' + (isNds ? '0' : '20') + '\\"\\n";' +
     '        return cfg;' +
     '      };' +
     '    }' +
@@ -583,7 +603,9 @@ export function buildPlayerHtml(
     '    }' +
     '  }catch(e){}' +
     '};' +
-    buildIframeRendererScript(frameContract, resolvedTier1, resolvedTier2, resolvedTier3, rendererQuality) +
+    (isNds
+      ? 'window._hdr3dEnabled=false;window.setHdr3dShader=function(){};window.setRendererConfig=function(){};window.setDepthPack=function(){};window.setHd2dPack=function(){};window.setParallaxInput=function(){};window.getRendererDiagnostics=function(){return {activeTier:"original",fallbackReason:"nds-bypass",webglVersion:0,renderer:"",measuredFps:window.getMeasuredFps?window.getMeasuredFps():60};};window._destroyHdr3dShader=function(){};'
+      : buildIframeRendererScript(frameContract, resolvedTier1, resolvedTier2, resolvedTier3, rendererQuality)) +
     'var _vgpCleanCount=0;' +
     'window._vgpCleanIv=setInterval(function(){' +
     '  _vgpCleanCount++;' +

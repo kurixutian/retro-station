@@ -82,3 +82,96 @@ test('saveFileToDevice streams large payloads in chunks to AndroidDownloads brid
     globalThis.window = origWindow;
   }
 });
+
+test('createBackupFile excludes ROM binaries, compresses large melonds state, and importBackupFile round-trips it', async () => {
+  const { createBackupFile, buildBackupBlob, importBackupFile } = await loadBackupModule();
+
+  // Mock minimal global indexedDB + localStorage for createBackupFile / importBackupFile
+  const store = new Map();
+  const melonState = new Uint8Array(2.5 * 1024 * 1024);
+  melonState.set([0x4d, 0x45, 0x4c, 0x4e, 14, 0], 0);
+  store.set('g1', new Uint8Array(1024)); // bare ROM binary -> must be excluded
+  store.set('srm:g1', new Uint8Array([1, 2, 3, 4]));
+  store.set('state:g1:melonds:1', {
+    slot: 1,
+    gameId: 'g1',
+    emuState: melonState,
+  });
+  store.set('library_games', [{ id: 'g1', title: 'HeartGold', core: 'melonds', real: true }]);
+
+  const origLS = globalThis.localStorage;
+  const origIDB = globalThis.indexedDB;
+  const lsMap = new Map([['retro_games', JSON.stringify([{ id: 'g1', title: 'HeartGold', core: 'melonds', real: true }])]]);
+  globalThis.localStorage = {
+    getItem: (k) => lsMap.get(k) ?? null,
+    setItem: (k, v) => lsMap.set(k, String(v)),
+    removeItem: (k) => lsMap.delete(k),
+  };
+  globalThis.indexedDB = {
+    open: () => {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          transaction: () => {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              objectStore: () => ({
+                getAllKeys: () => {
+                  const r = { result: Array.from(store.keys()), onsuccess: null, onerror: null };
+                  queueMicrotask(() => r.onsuccess && r.onsuccess({ target: r }));
+                  return r;
+                },
+                get: (k) => {
+                  const r = { result: store.get(k), onsuccess: null, onerror: null };
+                  queueMicrotask(() => r.onsuccess && r.onsuccess({ target: r }));
+                  return r;
+                },
+                put: (v, k) => {
+                  store.set(k, v);
+                  const r = { result: k, onsuccess: null, onerror: null };
+                  queueMicrotask(() => {
+                    r.onsuccess && r.onsuccess({ target: r });
+                    tx.oncomplete && tx.oncomplete();
+                  });
+                  return r;
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        req.onsuccess && req.onsuccess({ target: req });
+      });
+      return req;
+    },
+  };
+
+  try {
+    const backup = await createBackupFile();
+    assert.equal('rom:g1' in backup.items, false, 'ROM binaries must be excluded from manual JSON backup');
+    assert.ok(backup.items['srm:g1']);
+    assert.ok(backup.items['state:g1:melonds:1']);
+
+    const jsonText = await buildBackupBlob(backup).text();
+    // Clear state & srm, then import back
+    store.delete('srm:g1');
+    store.delete('state:g1:melonds:1');
+
+    const res = await importBackupFile(jsonText);
+    assert.equal(res.ok, true);
+    assert.equal(res.appliedItems, 2);
+    assert.deepEqual(store.get('srm:g1'), new Uint8Array([1, 2, 3, 4]));
+    const restoredState = store.get('state:g1:melonds:1');
+    assert.equal(restoredState.emuState.length, melonState.length);
+    assert.equal(restoredState.emuState[0], 0x4d);
+
+    const bad = await importBackupFile('{broken');
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /Invalid JSON/);
+  } finally {
+    globalThis.localStorage = origLS;
+    globalThis.indexedDB = origIDB;
+  }
+});

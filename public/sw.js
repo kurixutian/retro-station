@@ -1,4 +1,4 @@
-const CACHE_NAME = 'retro-station-v19';
+const CACHE_NAME = 'retro-station-v20';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
@@ -10,6 +10,22 @@ const PRECACHE_ASSETS = [
   'https://cdn.emulatorjs.org/stable/data/emulator.min.js',
   'https://cdn.emulatorjs.org/stable/data/emulator.min.css'
 ];
+
+function withIsolationHeaders(res, userAgent) {
+  if (!res || res.status !== 200 || res.type === 'opaque') return res;
+  const headers = new Headers(res.headers);
+  headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+  const isAppleWebKitOnly =
+    typeof userAgent === 'string' &&
+    /Safari\//.test(userAgent) &&
+    !/Chrome\/|Chromium\/|CriOS\/|Edg\//.test(userAgent);
+  headers.set('Cross-Origin-Embedder-Policy', isAppleWebKitOnly ? 'require-corp' : 'credentialless');
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -60,6 +76,7 @@ self.addEventListener('fetch', (event) => {
 
   // 1. Navigation requests (HTML pages): NETWORK-FIRST strategy
   if (event.request.mode === 'navigate') {
+    const ua = event.request.headers.get('user-agent') || '';
     event.respondWith(
       fetch(event.request)
         .then((networkRes) => {
@@ -67,12 +84,13 @@ self.addEventListener('fetch', (event) => {
             const clone = networkRes.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
-          return networkRes;
+          return withIsolationHeaders(networkRes, ua);
         })
         .catch(() => {
           return caches
             .match('./index.html')
-            .then((cached) => cached || caches.match('./'));
+            .then((cached) => cached || caches.match('./'))
+            .then((fallback) => (fallback ? withIsolationHeaders(fallback, ua) : fallback));
         })
     );
     return;

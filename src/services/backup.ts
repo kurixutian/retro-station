@@ -5,6 +5,7 @@
 // ROM binaries (base64), save states (base64), SRAM/RTC (base64), and cover art.
 // ============================================================================
 
+import { gzipSync, gunzipSync } from 'fflate';
 import { idbGet, idbGetAllKeys, idbPut } from './storage/idb';
 import { saveFileToDevice } from './storage/saveSlots';
 import {
@@ -53,7 +54,13 @@ export async function createBackupFile(): Promise<BackupFile> {
         key === 'library_games' ||
         key === 'retro_games' ||
         key.startsWith('boxart_index:') ||
-        key.startsWith('autosave:')
+        key.startsWith('autosave:') ||
+        key.startsWith('enhanced:') ||
+        key.startsWith('enhanced_tmp:') ||
+        key.startsWith('enhanced_prev:') ||
+        key.startsWith('profile:') ||
+        key.startsWith('scenepack:') ||
+        key.startsWith('asset:')
       ) {
         continue;
       }
@@ -63,23 +70,12 @@ export async function createBackupFile(): Promise<BackupFile> {
         key.startsWith('srm:') ||
         key.startsWith('rtc:') ||
         key.startsWith('cover:');
-      const val = await idbGet(key);
-      if (val == null) continue;
-
       if (!isKnownItem) {
-        // ROM binary (stored under bare gameId or rom:gameId)
-        const romKey = key.startsWith('rom:') ? key : `rom:${key}`;
-        let bytes: Uint8Array | null = null;
-        if (typeof Blob !== 'undefined' && val instanceof Blob) {
-          bytes = new Uint8Array(await val.arrayBuffer());
-        } else {
-          bytes = normalizeBinaryData(val);
-        }
-        if (bytes && bytes.byteLength > 0) {
-          items[romKey] = uint8ToBase64(bytes);
-        }
+        // Exclude ROM binaries from manual JSON backup so huge .nds/.gba ROMs never exceed mobile JSON limits
         continue;
       }
+      const val = await idbGet(key);
+      if (val == null) continue;
 
       if (typeof val === 'string') {
         items[key] = val; // cover: data URL string
@@ -96,12 +92,25 @@ export async function createBackupFile(): Promise<BackupFile> {
         }
         const emu = normalizeBinaryData(rawEmu);
         if (emu) {
-          copy.emuStateBase64 = uint8ToBase64(emu);
+          if (emu.length > 2 * 1024 * 1024) {
+            copy.emuStateBase64 = uint8ToBase64(gzipSync(emu, { level: 6 }));
+            copy.emuStateGzip = true;
+          } else {
+            copy.emuStateBase64 = uint8ToBase64(emu);
+          }
         }
         if (rawStateData?.emuState) {
           const emu2 = normalizeBinaryData(rawStateData.emuState);
           if (emu2) {
-            copy.stateData = { ...(copy.stateData || {}), emuStateBase64: uint8ToBase64(emu2) };
+            if (emu2.length > 2 * 1024 * 1024) {
+              copy.stateData = {
+                ...(copy.stateData || {}),
+                emuStateBase64: uint8ToBase64(gzipSync(emu2, { level: 6 })),
+                emuStateGzip: true,
+              };
+            } else {
+              copy.stateData = { ...(copy.stateData || {}), emuStateBase64: uint8ToBase64(emu2) };
+            }
           }
         }
         items[key] = uint8ToBase64(new TextEncoder().encode(JSON.stringify(copy)));
@@ -213,12 +222,16 @@ function decodeItemValue(key: string, stored: string): any {
     try {
       const obj = JSON.parse(new TextDecoder().decode(base64ToUint8(stored)));
       if (obj.emuStateBase64) {
-        obj.emuState = base64ToUint8(obj.emuStateBase64);
+        const decoded = base64ToUint8(obj.emuStateBase64);
+        obj.emuState = obj.emuStateGzip ? gunzipSync(decoded) : decoded;
         delete obj.emuStateBase64;
+        delete obj.emuStateGzip;
       }
       if (obj.stateData?.emuStateBase64) {
-        obj.stateData.emuState = base64ToUint8(obj.stateData.emuStateBase64);
+        const decoded = base64ToUint8(obj.stateData.emuStateBase64);
+        obj.stateData.emuState = obj.stateData.emuStateGzip ? gunzipSync(decoded) : decoded;
         delete obj.stateData.emuStateBase64;
+        delete obj.stateData.emuStateGzip;
       }
       return obj;
     } catch (e) {
@@ -229,11 +242,21 @@ function decodeItemValue(key: string, stored: string): any {
 }
 
 export async function importBackupFile(raw: string): Promise<ImportResult> {
+  if (!raw || raw.trim().length === 0) {
+    return { ok: false, error: 'Backup file is empty (0 bytes)', appliedItems: 0, appliedListItemCount: 0 };
+  }
   let backup: BackupFile;
   try {
     backup = JSON.parse(raw);
   } catch (e: any) {
-    return { ok: false, error: 'File is not valid JSON', appliedItems: 0, appliedListItemCount: 0 };
+    const sizeMb = (raw.length / (1024 * 1024)).toFixed(2);
+    const detail = e?.message || 'parse failed';
+    return {
+      ok: false,
+      error: `Invalid JSON (${sizeMb} MB): ${detail}`,
+      appliedItems: 0,
+      appliedListItemCount: 0,
+    };
   }
 
   if (!backup || backup.app !== 'retro-station' || backup.kind !== 'backup') {
