@@ -1,13 +1,19 @@
 package com.retrostation.app;
 
+import android.content.Context;
 import android.graphics.Color;
+import android.opengl.GLES20;
+import android.opengl.GLES30;
+import android.opengl.GLSurfaceView;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
 import android.util.Log;
+import android.view.Display;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
 import com.getcapacitor.JSObject;
@@ -15,17 +21,29 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.swordfish.libretrodroid.GLRetroShader;
 import com.swordfish.libretrodroid.GLRetroView;
 import com.swordfish.libretrodroid.GLRetroViewData;
+import com.swordfish.libretrodroid.LibretroDroid;
 import com.swordfish.libretrodroid.ShaderConfig;
 import com.swordfish.libretrodroid.Variable;
 import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.util.Collections;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
 
 @CapacitorPlugin(name = "NativeNds")
 public class NativeNdsPlugin extends Plugin {
@@ -45,30 +63,319 @@ public class NativeNdsPlugin extends Plugin {
 
     private final Map<String, CacheSession> cacheSessions = new ConcurrentHashMap<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private GLRetroView retroView;
-    private boolean isRunning = false;
-    private String currentScreenLayout = "top-bottom";
+    private final Object coreLock = new Object();
 
-    private void applyScreenLayoutVariables(GLRetroView view) {
-        if (view == null) return;
-        String layoutDesc = null;
-        String ratioDesc = null;
-        String smallDesc = null;
-        try {
-            Variable[] vars = view.getVariables();
-            if (vars != null) {
-                for (Variable v : vars) {
-                    if ("melonds_screen_layout1".equals(v.getKey())) layoutDesc = v.getDescription();
-                    else if ("melonds_hybrid_ratio".equals(v.getKey())) ratioDesc = v.getDescription();
-                    else if ("melonds_hybrid_small_screen".equals(v.getKey())) smallDesc = v.getDescription();
+    private NdsSurfaceView retroView;
+    private GLRetroView shadowToken;
+    private volatile boolean isRunning = false;
+    private volatile boolean isPausedState = false;
+    private volatile String currentScreenLayout = "top-bottom";
+
+    private final class NdsSurfaceView extends GLSurfaceView {
+        private final NdsRenderer renderer;
+
+        NdsSurfaceView(Context context, String romPath, byte[] initialSram, boolean initialHybrid) {
+            super(context);
+            setEGLContextClientVersion(3);
+            setPreserveEGLContextOnPause(true);
+            renderer = new NdsRenderer(romPath, initialSram, initialHybrid);
+            setRenderer(renderer);
+            setRenderMode(RENDERMODE_CONTINUOUSLY);
+        }
+
+        void setHybridMode(boolean hybrid) {
+            queueEvent(() -> renderer.setHybridMode(hybrid));
+        }
+    }
+
+    private final class NdsRenderer implements GLSurfaceView.Renderer {
+        private final String romPath;
+        private byte[] initialSram;
+        private volatile boolean hybridMode;
+        private volatile boolean pendingLayoutSync = false;
+        private volatile boolean gameLoaded = false;
+
+        private int viewW = 1;
+        private int viewH = 1;
+        private int coreW = 0;
+        private int coreH = 0;
+
+        private int blitProgram = 0;
+        private int copyTex = 0;
+        private int copyTexW = 0;
+        private int copyTexH = 0;
+        private int quadVao = 0;
+        private int quadVbo = 0;
+        private int aPosLoc = -1;
+        private int aUvLoc = -1;
+        private int uTexLoc = -1;
+
+        NdsRenderer(String romPath, byte[] initialSram, boolean initialHybrid) {
+            this.romPath = romPath;
+            this.initialSram = initialSram;
+            this.hybridMode = initialHybrid;
+        }
+
+        void setHybridMode(boolean hybrid) {
+            if (this.hybridMode != hybrid) {
+                this.hybridMode = hybrid;
+                this.pendingLayoutSync = true;
+            }
+        }
+
+        @Override
+        public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+            Thread.currentThread().setPriority(Thread.MAX_PRIORITY);
+            synchronized (coreLock) {
+                if (!isRunning) return;
+                if (!gameLoaded) {
+                    LibretroDroid.loadGameFromPath(romPath);
+                    if (initialSram != null && initialSram.length > 0) {
+                        LibretroDroid.unserializeSRAM(initialSram);
+                        initialSram = null;
+                    }
+                    LibretroDroid.onSurfaceCreated();
+                    if (!isPausedState) {
+                        LibretroDroid.resume();
+                    }
+                    gameLoaded = true;
+                    scheduleVariableCheck();
+                } else {
+                    LibretroDroid.onSurfaceCreated();
                 }
             }
+            coreW = 0;
+            coreH = 0;
+            resetBlitResources();
+            initBlitResources();
+        }
+
+        @Override
+        public void onSurfaceChanged(GL10 gl, int width, int height) {
+            Thread.currentThread().setPriority(Thread.MAX_PRIORITY);
+            viewW = Math.max(1, width);
+            viewH = Math.max(1, height);
+            syncCoreDimensions();
+        }
+
+        private void syncCoreDimensions() {
+            int nextW;
+            int nextH;
+            if (hybridMode) {
+                int hFit = Math.min(viewH, Math.round(viewW * 1.5f));
+                int exactH = Math.max(6, (hFit / 6) * 6);
+                nextH = exactH;
+                nextW = Math.max(4, (exactH * 2) / 3);
+                if (nextW > viewW) {
+                    int wFit = Math.max(4, (viewW / 4) * 4);
+                    nextW = wFit;
+                    nextH = Math.min(viewH, (wFit * 3) / 2);
+                }
+            } else {
+                nextW = viewW;
+                nextH = viewH;
+            }
+            if (nextW != coreW || nextH != coreH) {
+                coreW = nextW;
+                coreH = nextH;
+                synchronized (coreLock) {
+                    if (isRunning) {
+                        LibretroDroid.onSurfaceChanged(coreW, coreH);
+                    }
+                }
+            }
+            pendingLayoutSync = false;
+        }
+
+        @Override
+        public void onDrawFrame(GL10 gl) {
+            if (!isRunning || !gameLoaded) return;
+            if (pendingLayoutSync) {
+                syncCoreDimensions();
+            }
+            synchronized (coreLock) {
+                if (!isRunning || !gameLoaded) return;
+                LibretroDroid.step(shadowToken);
+            }
+            if (!hybridMode) {
+                return;
+            }
+            blitHybridScreens();
+        }
+
+        private void blitHybridScreens() {
+            if (blitProgram == 0 || copyTex == 0 || coreW <= 0 || coreH <= 0) return;
+
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+            GLES20.glDisable(GLES20.GL_CULL_FACE);
+            GLES20.glDisable(GLES20.GL_BLEND);
+
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, copyTex);
+            if (copyTexW != coreW || copyTexH != coreH) {
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D,
+                    0,
+                    GLES20.GL_RGBA,
+                    coreW,
+                    coreH,
+                    0,
+                    GLES20.GL_RGBA,
+                    GLES20.GL_UNSIGNED_BYTE,
+                    null
+                );
+                copyTexW = coreW;
+                copyTexH = coreH;
+            }
+            GLES20.glCopyTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, 0, 0, coreW, coreH);
+
+            GLES20.glViewport(0, 0, viewW, viewH);
+            GLES20.glClearColor(0f, 0f, 0f, 1f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+
+            GLES20.glUseProgram(blitProgram);
+            GLES20.glUniform1i(uTexLoc, 0);
+            GLES30.glBindVertexArray(quadVao);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 12);
+            GLES30.glBindVertexArray(0);
+            GLES20.glUseProgram(0);
+        }
+
+        private void resetBlitResources() {
+            blitProgram = 0;
+            copyTex = 0;
+            copyTexW = 0;
+            copyTexH = 0;
+            quadVao = 0;
+            quadVbo = 0;
+        }
+
+        private void initBlitResources() {
+            String vsSrc =
+                "attribute vec2 aPos;\n" +
+                "attribute vec2 aUv;\n" +
+                "varying vec2 vUv;\n" +
+                "void main() {\n" +
+                "  vUv = aUv;\n" +
+                "  gl_Position = vec4(aPos, 0.0, 1.0);\n" +
+                "}\n";
+            String fsSrc =
+                "precision mediump float;\n" +
+                "varying vec2 vUv;\n" +
+                "uniform sampler2D uTex;\n" +
+                "void main() {\n" +
+                "  gl_FragColor = texture2D(uTex, vUv);\n" +
+                "}\n";
+
+            int vs = compileShader(GLES20.GL_VERTEX_SHADER, vsSrc);
+            int fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fsSrc);
+            int prog = GLES20.glCreateProgram();
+            GLES20.glAttachShader(prog, vs);
+            GLES20.glAttachShader(prog, fs);
+            GLES20.glLinkProgram(prog);
+            GLES20.glDeleteShader(vs);
+            GLES20.glDeleteShader(fs);
+
+            int[] linkStatus = new int[1];
+            GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, linkStatus, 0);
+            if (linkStatus[0] == 0) {
+                Log.e(TAG, "Blit shader link failed: " + GLES20.glGetProgramInfoLog(prog));
+                GLES20.glDeleteProgram(prog);
+                return;
+            }
+            blitProgram = prog;
+            aPosLoc = GLES20.glGetAttribLocation(prog, "aPos");
+            aUvLoc = GLES20.glGetAttribLocation(prog, "aUv");
+            uTexLoc = GLES20.glGetUniformLocation(prog, "uTex");
+
+            int[] texIds = new int[1];
+            GLES20.glGenTextures(1, texIds, 0);
+            copyTex = texIds[0];
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, copyTex);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+
+            float[] verts = new float[] {
+                // Quad 1: Big left 75% (Top DS screen -> GL top half v: 0.5..1.0)
+                -1.0f,  1.0f, 0.0f, 1.0f,
+                 0.5f,  1.0f, 1.0f, 1.0f,
+                -1.0f, -1.0f, 0.0f, 0.5f,
+                -1.0f, -1.0f, 0.0f, 0.5f,
+                 0.5f,  1.0f, 1.0f, 1.0f,
+                 0.5f, -1.0f, 1.0f, 0.5f,
+                // Quad 2: Small top-right 25% x 33.33% (Bottom DS touch screen -> GL bottom half v: 0.0..0.5)
+                 0.5f,  1.0f,      0.0f, 0.5f,
+                 1.0f,  1.0f,      1.0f, 0.5f,
+                 0.5f,  1.0f / 3f, 0.0f, 0.0f,
+                 0.5f,  1.0f / 3f, 0.0f, 0.0f,
+                 1.0f,  1.0f,      1.0f, 0.5f,
+                 1.0f,  1.0f / 3f, 1.0f, 0.0f,
+            };
+            FloatBuffer fb = ByteBuffer.allocateDirect(verts.length * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer();
+            fb.put(verts).position(0);
+
+            int[] vaos = new int[1];
+            int[] vbos = new int[1];
+            GLES30.glGenVertexArrays(1, vaos, 0);
+            GLES20.glGenBuffers(1, vbos, 0);
+            quadVao = vaos[0];
+            quadVbo = vbos[0];
+
+            GLES30.glBindVertexArray(quadVao);
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quadVbo);
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, verts.length * 4, fb, GLES20.GL_STATIC_DRAW);
+            GLES20.glEnableVertexAttribArray(aPosLoc);
+            GLES20.glVertexAttribPointer(aPosLoc, 2, GLES20.GL_FLOAT, false, 16, 0);
+            GLES20.glEnableVertexAttribArray(aUvLoc);
+            GLES20.glVertexAttribPointer(aUvLoc, 2, GLES20.GL_FLOAT, false, 16, 8);
+            GLES30.glBindVertexArray(0);
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+        }
+
+        private int compileShader(int type, String src) {
+            int s = GLES20.glCreateShader(type);
+            GLES20.glShaderSource(s, src);
+            GLES20.glCompileShader(s);
+            return s;
+        }
+    }
+
+    private float getDisplayRefreshRate() {
+        try {
+            WindowManager wm = (WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) {
+                Display d = wm.getDefaultDisplay();
+                if (d != null && d.getRefreshRate() > 0f) return d.getRefreshRate();
+            }
         } catch (Throwable ignored) {}
-        view.updateVariables(
-            new Variable("melonds_screen_layout1", currentScreenLayout, layoutDesc),
-            new Variable("melonds_hybrid_ratio", "3", ratioDesc),
-            new Variable("melonds_hybrid_small_screen", "one", smallDesc)
-        );
+        return 60f;
+    }
+
+    private void scheduleVariableCheck() {
+        mainHandler.postDelayed(() -> {
+            if (!isRunning) return;
+            try {
+                Variable[] vars = LibretroDroid.getVariables();
+                if (vars == null) return;
+                for (Variable v : vars) {
+                    String k = v.getKey() != null ? v.getKey().toLowerCase() : "";
+                    if ((k.contains("jit") && k.contains("enable")) && !"enabled".equalsIgnoreCase(v.getValue())) {
+                        LibretroDroid.updateVariable(new Variable(v.getKey(), "enabled", v.getDescription()));
+                    }
+                    if ("melonds_screen_layout1".equals(v.getKey()) && !"top-bottom".equals(v.getValue())) {
+                        LibretroDroid.updateVariable(new Variable(v.getKey(), "top-bottom", v.getDescription()));
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "getVariables check failed", t);
+            }
+        }, 1500);
     }
 
     private String sanitizeId(String raw) {
@@ -168,8 +475,8 @@ public class NativeNdsPlugin extends Plugin {
         int height = Math.max(1, call.getInt("height", 1));
         String sramBase64 = call.getString("sramBase64");
         String rawLayout = call.getString("screenLayout", "top-bottom");
-        String screenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
-        currentScreenLayout = screenLayout;
+        currentScreenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
+        boolean initialHybrid = "hybrid-top".equals(currentScreenLayout);
 
         getActivity().runOnUiThread(() -> {
             try {
@@ -187,22 +494,16 @@ public class NativeNdsPlugin extends Plugin {
                 File saveDir = new File(getContext().getFilesDir(), "nds_saves");
                 if (!saveDir.exists()) saveDir.mkdirs();
 
-                GLRetroViewData data = new GLRetroViewData(getContext());
-                data.setCoreFilePath(corePath);
-                data.setGameFilePath(romPath);
-                data.setSystemDirectory(sysDir.getAbsolutePath());
-                data.setSavesDirectory(saveDir.getAbsolutePath());
-                data.setPreferLowLatencyAudio(false);
-                data.setRumbleEventsEnabled(false);
+                byte[] sramBytes = null;
                 if (sramBase64 != null && !sramBase64.isEmpty()) {
                     try {
-                        data.setSaveRAMState(Base64.decode(sramBase64, Base64.DEFAULT));
+                        sramBytes = Base64.decode(sramBase64, Base64.DEFAULT);
                     } catch (Throwable t) {
                         Log.w(TAG, "Failed to decode initial sramBase64", t);
                     }
                 }
-                data.setShader(ShaderConfig.Sharp.INSTANCE);
-                data.setVariables(new Variable[] {
+
+                Variable[] vars = new Variable[] {
                     new Variable("melonds_jit_enable", "enabled", null),
                     new Variable("melonds_jit_branch_optimisations", "enabled", null),
                     new Variable("melonds_jit_literal_optimisations", "enabled", null),
@@ -213,12 +514,46 @@ public class NativeNdsPlugin extends Plugin {
                     new Variable("melonds_opengl_better_polygons", "enabled", null),
                     new Variable("melonds_audio_bitdepth", "16-bit", null),
                     new Variable("melonds_audio_interpolation", "cosine", null),
-                    new Variable("melonds_screen_layout1", screenLayout, null),
-                    new Variable("melonds_hybrid_ratio", "3", null),
-                    new Variable("melonds_hybrid_small_screen", "one", null)
-                });
+                    new Variable("melonds_screen_layout1", "top-bottom", null)
+                };
 
-                GLRetroView view = new GLRetroView(getContext(), data);
+                GLRetroViewData data = new GLRetroViewData(getContext());
+                data.setCoreFilePath(corePath);
+                data.setGameFilePath(romPath);
+                data.setSystemDirectory(sysDir.getAbsolutePath());
+                data.setSavesDirectory(saveDir.getAbsolutePath());
+                data.setPreferLowLatencyAudio(false);
+                data.setRumbleEventsEnabled(false);
+                data.setShader(ShaderConfig.Sharp.INSTANCE);
+                data.setVariables(vars);
+
+                synchronized (coreLock) {
+                    LibretroDroid.create(
+                        3,
+                        corePath,
+                        sysDir.getAbsolutePath(),
+                        saveDir.getAbsolutePath(),
+                        vars,
+                        new GLRetroShader(LibretroDroid.SHADER_SHARP, Collections.emptyMap()),
+                        getDisplayRefreshRate(),
+                        false,
+                        false,
+                        false,
+                        false,
+                        null,
+                        Locale.getDefault().getLanguage()
+                    );
+                    LibretroDroid.setRumbleEnabled(false);
+                }
+
+                GLRetroView token = new GLRetroView(getContext(), data);
+                token.onPause();
+                shadowToken = token;
+
+                isPausedState = false;
+                isRunning = true;
+
+                NdsSurfaceView view = new NdsSurfaceView(getContext(), romPath, sramBytes, initialHybrid);
                 WebView webView = getBridge().getWebView();
                 ViewGroup parent = (ViewGroup) webView.getParent();
                 FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, height);
@@ -230,35 +565,15 @@ public class NativeNdsPlugin extends Plugin {
                 webView.setBackgroundColor(Color.TRANSPARENT);
                 webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
-                getActivity().getLifecycle().addObserver(view);
                 view.onResume();
                 retroView = view;
-                isRunning = true;
-                Log.i(TAG, "Started GLRetroView viewport=" + x + "," + y + " " + width + "x" + height);
-
-                mainHandler.postDelayed(() -> {
-                    GLRetroView current = retroView;
-                    if (current == null || !isRunning) return;
-                    try {
-                        applyScreenLayoutVariables(current);
-                        Variable[] vars = current.getVariables();
-                        for (Variable v : vars) {
-                            Log.i(TAG, "VAR " + v.getKey() + "=" + v.getValue() + " (" + v.getDescription() + ")");
-                            String k = v.getKey() != null ? v.getKey().toLowerCase() : "";
-                            if ((k.contains("jit") && k.contains("enable")) && !"enabled".equalsIgnoreCase(v.getValue())) {
-                                current.updateVariables(new Variable(v.getKey(), "enabled", v.getDescription()));
-                            }
-                        }
-                    } catch (Throwable t) {
-                        Log.w(TAG, "getVariables check failed", t);
-                    }
-                }, 1500);
+                Log.i(TAG, "Started NdsSurfaceView viewport=" + x + "," + y + " " + width + "x" + height + " hybrid=" + initialHybrid);
 
                 JSObject ret = new JSObject();
                 ret.put("started", true);
                 call.resolve(ret);
             } catch (Throwable t) {
-                Log.e(TAG, "Failed to start GLRetroView", t);
+                Log.e(TAG, "Failed to start NdsSurfaceView", t);
                 call.reject("Failed to start NativeNds: " + t.getMessage());
             }
         });
@@ -298,15 +613,11 @@ public class NativeNdsPlugin extends Plugin {
     public void setScreenLayout(PluginCall call) {
         String rawLayout = call.getString("layout", "top-bottom");
         currentScreenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
+        boolean hybrid = "hybrid-top".equals(currentScreenLayout);
 
         getActivity().runOnUiThread(() -> {
             if (retroView != null && isRunning) {
-                try {
-                    applyScreenLayoutVariables(retroView);
-                    retroView.requestLayout();
-                } catch (Throwable t) {
-                    Log.w(TAG, "setScreenLayout error", t);
-                }
+                retroView.setHybridMode(hybrid);
             }
             call.resolve();
         });
@@ -317,9 +628,12 @@ public class NativeNdsPlugin extends Plugin {
         String button = call.getString("button");
         boolean pressed = Boolean.TRUE.equals(call.getBoolean("pressed", false));
         int keyCode = mapButtonToKeyCode(button);
-        if (keyCode != 0 && retroView != null && isRunning) {
+        NdsSurfaceView view = retroView;
+        if (keyCode != 0 && view != null && isRunning) {
             int action = pressed ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP;
-            retroView.sendKeyEvent(action, keyCode, 0);
+            view.queueEvent(() -> {
+                if (isRunning) LibretroDroid.onKeyEvent(0, action, keyCode);
+            });
         }
         call.resolve();
     }
@@ -329,14 +643,13 @@ public class NativeNdsPlugin extends Plugin {
         float x = call.getFloat("x", -1f);
         float y = call.getFloat("y", -1f);
         boolean pressed = Boolean.TRUE.equals(call.getBoolean("pressed", false));
-        if (retroView != null && isRunning) {
-            if (pressed) {
-                float cx = Math.max(0f, Math.min(1f, x));
-                float cy = Math.max(0f, Math.min(1f, y));
-                retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_POINTER, cx, cy, 0);
-            } else {
-                retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_POINTER, -1f, -1f, 0);
-            }
+        NdsSurfaceView view = retroView;
+        if (view != null && isRunning) {
+            float tx = pressed ? Math.max(0f, Math.min(1f, x)) : -1f;
+            float ty = pressed ? Math.max(0f, Math.min(1f, y)) : -1f;
+            view.queueEvent(() -> {
+                if (isRunning) LibretroDroid.onMotionEvent(0, GLRetroView.MOTION_SOURCE_POINTER, tx, ty);
+            });
         }
         call.resolve();
     }
@@ -344,9 +657,13 @@ public class NativeNdsPlugin extends Plugin {
     @PluginMethod
     public void pause(PluginCall call) {
         getActivity().runOnUiThread(() -> {
-            if (retroView != null && isRunning) {
+            if (retroView != null && isRunning && !isPausedState) {
+                isPausedState = true;
                 try {
                     retroView.onPause();
+                    synchronized (coreLock) {
+                        LibretroDroid.pause();
+                    }
                 } catch (Throwable t) {
                     Log.w(TAG, "pause error", t);
                 }
@@ -358,8 +675,12 @@ public class NativeNdsPlugin extends Plugin {
     @PluginMethod
     public void resume(PluginCall call) {
         getActivity().runOnUiThread(() -> {
-            if (retroView != null && isRunning) {
+            if (retroView != null && isRunning && isPausedState) {
+                isPausedState = false;
                 try {
+                    synchronized (coreLock) {
+                        LibretroDroid.resume();
+                    }
                     retroView.onResume();
                 } catch (Throwable t) {
                     Log.w(TAG, "resume error", t);
@@ -373,29 +694,39 @@ public class NativeNdsPlugin extends Plugin {
     public void setFastForward(PluginCall call) {
         boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
         int speed = Math.max(2, call.getInt("speed", 2));
-        getActivity().runOnUiThread(() -> {
-            if (retroView != null && isRunning) {
-                try {
-                    retroView.setFrameSpeed(enabled ? speed : 1);
-                } catch (Throwable t) {
-                    Log.w(TAG, "setFastForward error", t);
-                }
-            }
-            call.resolve();
-        });
+        NdsSurfaceView view = retroView;
+        if (view != null && isRunning) {
+            int targetSpeed = enabled ? speed : 1;
+            view.queueEvent(() -> {
+                if (isRunning) LibretroDroid.setFrameSpeed(targetSpeed);
+            });
+        }
+        call.resolve();
     }
 
     @PluginMethod
     public void getSram(PluginCall call) {
-        GLRetroView current = retroView;
-        if (current == null || !isRunning) {
+        NdsSurfaceView view = retroView;
+        if (view == null || !isRunning) {
             JSObject ret = new JSObject();
             ret.put("base64", "");
             call.resolve(ret);
             return;
         }
         try {
-            byte[] sram = current.serializeSRAM(true);
+            AtomicReference<byte[]> ref = new AtomicReference<>();
+            CountDownLatch latch = new CountDownLatch(1);
+            view.queueEvent(() -> {
+                try {
+                    synchronized (coreLock) {
+                        if (isRunning) ref.set(LibretroDroid.serializeSRAM());
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            });
+            latch.await(2500, TimeUnit.MILLISECONDS);
+            byte[] sram = ref.get();
             JSObject ret = new JSObject();
             ret.put("base64", (sram != null && sram.length > 0) ? Base64.encodeToString(sram, Base64.NO_WRAP) : "");
             call.resolve(ret);
@@ -410,8 +741,8 @@ public class NativeNdsPlugin extends Plugin {
     @PluginMethod
     public void loadSram(PluginCall call) {
         String b64 = call.getString("base64");
-        GLRetroView current = retroView;
-        if (current == null || !isRunning || b64 == null || b64.isEmpty()) {
+        NdsSurfaceView view = retroView;
+        if (view == null || !isRunning || b64 == null || b64.isEmpty()) {
             JSObject ret = new JSObject();
             ret.put("ok", false);
             call.resolve(ret);
@@ -419,9 +750,20 @@ public class NativeNdsPlugin extends Plugin {
         }
         try {
             byte[] sram = Base64.decode(b64, Base64.DEFAULT);
-            boolean ok = current.unserializeSRAM(sram, true);
+            AtomicReference<Boolean> ref = new AtomicReference<>(false);
+            CountDownLatch latch = new CountDownLatch(1);
+            view.queueEvent(() -> {
+                try {
+                    synchronized (coreLock) {
+                        if (isRunning) ref.set(LibretroDroid.unserializeSRAM(sram));
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            });
+            latch.await(2500, TimeUnit.MILLISECONDS);
             JSObject ret = new JSObject();
-            ret.put("ok", ok);
+            ret.put("ok", Boolean.TRUE.equals(ref.get()));
             call.resolve(ret);
         } catch (Throwable t) {
             Log.w(TAG, "loadSram error", t);
@@ -433,15 +775,27 @@ public class NativeNdsPlugin extends Plugin {
 
     @PluginMethod
     public void getState(PluginCall call) {
-        GLRetroView current = retroView;
-        if (current == null || !isRunning) {
+        NdsSurfaceView view = retroView;
+        if (view == null || !isRunning) {
             JSObject ret = new JSObject();
             ret.put("base64", "");
             call.resolve(ret);
             return;
         }
         try {
-            byte[] state = current.serializeState(true);
+            AtomicReference<byte[]> ref = new AtomicReference<>();
+            CountDownLatch latch = new CountDownLatch(1);
+            view.queueEvent(() -> {
+                try {
+                    synchronized (coreLock) {
+                        if (isRunning) ref.set(LibretroDroid.serializeState());
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            });
+            latch.await(4000, TimeUnit.MILLISECONDS);
+            byte[] state = ref.get();
             JSObject ret = new JSObject();
             ret.put("base64", (state != null && state.length > 0) ? Base64.encodeToString(state, Base64.NO_WRAP) : "");
             call.resolve(ret);
@@ -456,8 +810,8 @@ public class NativeNdsPlugin extends Plugin {
     @PluginMethod
     public void loadState(PluginCall call) {
         String b64 = call.getString("base64");
-        GLRetroView current = retroView;
-        if (current == null || !isRunning || b64 == null || b64.isEmpty()) {
+        NdsSurfaceView view = retroView;
+        if (view == null || !isRunning || b64 == null || b64.isEmpty()) {
             JSObject ret = new JSObject();
             ret.put("ok", false);
             call.resolve(ret);
@@ -465,9 +819,20 @@ public class NativeNdsPlugin extends Plugin {
         }
         try {
             byte[] state = Base64.decode(b64, Base64.DEFAULT);
-            boolean ok = current.unserializeState(state, true);
+            AtomicReference<Boolean> ref = new AtomicReference<>(false);
+            CountDownLatch latch = new CountDownLatch(1);
+            view.queueEvent(() -> {
+                try {
+                    synchronized (coreLock) {
+                        if (isRunning) ref.set(LibretroDroid.unserializeState(state));
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            });
+            latch.await(4000, TimeUnit.MILLISECONDS);
             JSObject ret = new JSObject();
-            ret.put("ok", ok);
+            ret.put("ok", Boolean.TRUE.equals(ref.get()));
             call.resolve(ret);
         } catch (Throwable t) {
             Log.w(TAG, "loadState error", t);
@@ -497,16 +862,12 @@ public class NativeNdsPlugin extends Plugin {
     }
 
     private void cleanupRetroViewOnUiThread() {
+        boolean wasRunning = isRunning;
         isRunning = false;
+        isPausedState = false;
         if (retroView != null) {
             try {
-                getActivity().getLifecycle().removeObserver(retroView);
-            } catch (Throwable ignored) {}
-            try {
                 retroView.onPause();
-            } catch (Throwable ignored) {}
-            try {
-                retroView.onDestroy();
             } catch (Throwable ignored) {}
             try {
                 ViewGroup parent = (ViewGroup) retroView.getParent();
@@ -514,6 +875,17 @@ public class NativeNdsPlugin extends Plugin {
             } catch (Throwable ignored) {}
             retroView = null;
         }
+        if (wasRunning) {
+            synchronized (coreLock) {
+                try {
+                    LibretroDroid.pause();
+                } catch (Throwable ignored) {}
+                try {
+                    LibretroDroid.destroy();
+                } catch (Throwable ignored) {}
+            }
+        }
+        shadowToken = null;
         try {
             if (getBridge() != null && getBridge().getWebView() != null) {
                 getBridge().getWebView().setBackgroundColor(Color.BLACK);

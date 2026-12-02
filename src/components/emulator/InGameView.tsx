@@ -1454,7 +1454,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
       }
       const pressed = phase !== 'up';
       if (useNativeNds) {
-        sendNativeNdsTouch(0.75 + u * 0.25, v / 3, pressed).catch(() => {});
+        sendNativeNdsTouch(u, 0.5 + v * 0.5, pressed).catch(() => {});
       } else if (useWasmMelonNds) {
         sendWasmMelonNdsBottomTouch(u, v, pressed);
       }
