@@ -9,7 +9,13 @@ A tactile, offline-first mobile & web Libretro handheld emulator frontend with a
 ## Play Now
 
 - **Play in your browser:** [https://kurixutian.github.io/retro-station/](https://kurixutian.github.io/retro-station/)
-- **Install the Android App (APK):** [Download v1.2.1 from GitHub Releases](https://github.com/kurixutian/retro-station/releases/latest) — install the native app so your ROMs and saves are stored on your device instead of depending on browser local storage.
+- **Install the Android App (APK):** [Download v1.3.0 from GitHub Releases](https://github.com/kurixutian/retro-station/releases/latest) — install the native app so your ROMs and saves are stored on your device instead of depending on browser local storage.
+
+### What's New in v1.3.0
+- **Nintendo DS Support (Android & Web)**: Play Nintendo DS games with dual-screen rendering, responsive bottom-screen touch input, and full X/Y/A/B, L/R, D-Pad, Start, and Select controls.
+- **Cross-Device DS Saves & Save States**: Battery saves and save states sync cleanly between the Android app and browser, with automatic save backup and import/export support.
+- **Dedicated DS Layout & Controls**: Added an independent Nintendo DS control layout profile with a centered 2-button Pause/Fast-Forward bar and non-overlapping default button placement in both portrait and landscape.
+- **DS Screen & Display Polish**: Added a pure-black Nintendo DS bezel with crisp square screen corners, a glowing console badge, AMOLED Black Mode, Edge-to-Edge Screen, CRT Scanlines, DS LCD Grid Lines, and Bezel Vignette Shadow.
 
 ### What's New in v1.2.1
 - **Graphics Controls**: Added Original, Pixel Enhanced, Depth-Aware 2.5D, and HD-2D Diorama modes, an Experimental Graphics master switch, Low / Medium / High renderer quality presets, and local renderer diagnostics.
@@ -65,7 +71,7 @@ A tactile, offline-first mobile & web Libretro handheld emulator frontend with a
 - **Private Cloud Vault & Offline Backups**: Synchronize save states, SRAM battery saves (`.sav` / `.srm`), and library metadata directly to your personal Google Drive `appDataFolder`, or export/restore a single offline `.json` backup file anytime.
 - **Flasher-Ready Battery Exports**: Export raw `.sav` (GB Operator / FlashGBX) or `.srm` (RetroArch) battery RAM directly from any cartridge.
 
-## Compatibility Matrix (v1.2.1)
+## Compatibility Matrix (v1.3.0)
 
 | System | Core | Original | Tier 1 Pixel Enhanced | Tier 2 Depth 2.5D | Tier 3 HD-2D Diorama | Battery Saves |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
