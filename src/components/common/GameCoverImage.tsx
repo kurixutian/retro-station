@@ -1,5 +1,4 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Gamepad2 } from 'lucide-react';
 import { getBoxartUrls, getGameDisplayTitle } from '../../constants/cores';
 import { resolveBoxartUrl } from '../../services/boxartResolver';
 import { idbGet, idbPut, idbDelete } from '../../services/storage/idb';
@@ -93,22 +92,45 @@ export const GameCoverImage: React.FC<GameCoverImageProps> = ({
   const currentUrl = game?.customCover || game?.customBoxart || cachedUrl || resolvedSrc || urls[srcIndex];
 
   if (!currentUrl || failedAll) {
+    const sysLabel = (game?.shortSystem || 'ROM').toUpperCase();
+    const displayTitle = getGameDisplayTitle(game) || 'Untitled ROM';
     return (
       <div
-        className={`relative w-full h-full ${
-          game?.coverGradient?.startsWith('bg-') ? game.coverGradient : 'bg-[#16161b]'
-        } flex items-center justify-center overflow-hidden ${className}`}
+        className={`relative w-full h-full bg-[#121216] flex flex-col justify-between p-2.5 overflow-hidden select-none ${className}`}
       >
-        <div
-          className="absolute inset-x-0 top-0 h-1 opacity-80"
-          style={{ backgroundColor: 'var(--accent)' }}
-        />
-        <Gamepad2 className="w-8 h-8 text-white/20" aria-hidden="true" />
-        {showBadge && (
-          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#0a0a0c]/90 text-white border border-white/15">
-            {game?.shortSystem || 'ROM'}
+        {/* Subtle cartridge top grip ridges */}
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider bg-zinc-900 text-zinc-200 border border-white/15">
+            {sysLabel}
           </span>
-        )}
+          <div className="flex flex-col gap-0.5 w-8 opacity-30" aria-hidden="true">
+            <div className="h-[2px] rounded-full bg-zinc-400" />
+            <div className="h-[2px] rounded-full bg-zinc-400" />
+            <div className="h-[2px] rounded-full bg-zinc-400" />
+          </div>
+        </div>
+
+        {/* Minimalist inline SVG cartridge silhouette */}
+        <div className="flex-1 flex items-center justify-center my-1" aria-hidden="true">
+          <svg viewBox="0 0 64 64" className="w-12 h-12 text-zinc-700/80" fill="none">
+            <path
+              d="M14 10h28l8 8v34a4 4 0 0 1-4 4H14a4 4 0 0 1-4-4V14a4 4 0 0 1 4-4Z"
+              fill="#1b1b22"
+              stroke="currentColor"
+              strokeWidth="2"
+            />
+            <rect x="18" y="22" width="28" height="20" rx="2" fill="#0d0d11" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M22 14h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            <path d="M26 49h12l-6 5-6-5Z" fill="currentColor" opacity="0.55" />
+          </svg>
+        </div>
+
+        {/* Clean game label on cartridge */}
+        <div className="rounded-md bg-zinc-950/90 border border-white/10 px-2 py-1.5">
+          <p className="text-[11px] leading-tight font-semibold text-zinc-200 line-clamp-2 break-words text-center">
+            {displayTitle}
+          </p>
+        </div>
       </div>
     );
   }
@@ -133,6 +155,9 @@ export const GameCoverImage: React.FC<GameCoverImageProps> = ({
             setCachedUrl(null);
             if (game?.id) {
               idbDelete(`cover:${game.id}`).catch(() => {});
+            }
+            if (urls.length === 0) {
+              attemptBoxartResolve();
             }
             return;
           }

@@ -52,18 +52,95 @@ export function normalizeForMatch(str: string): string {
   );
 }
 
-/** Comparable "clean" key: no extension, brackets or region/dump tags */
+/** Comparable "clean" key: no extension, brackets, region/dump tags, or version/release noise */
 export function getCoreKey(name: string): string {
   const stripped = (name || '')
     .replace(/\.[a-z0-9]+$/i, '')
     .replace(/\[[^\]]*\]/g, '')
-    .replace(/\([^)]*\)/g, '');
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\b(?:rev\s*\d+|v\d+(?:\.\d+)*[a-z]?)\b/gi, '')
+    .replace(/\b(?:full\s+release|cartridge)\b/gi, '');
   let folded = normalizeForMatch(stripped);
   // Libretro format is "Series, The - Title"; drop ", the" so it lines up
   // with plain rom names ("Legend of Zelda - Links Awakening DX"),
   // and drop a leading "The" (Smurfs, The <-> The Smurfs)
   folded = folded.replace(/,\s*the(?=\s*-|\s*$)/g, '').replace(/^the /, '');
   return folded.replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function normalizeBoxartSearchTitle(name: string): string {
+  const cleaned = (name || '')
+    .replace(/\.[a-z0-9]+$/i, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\b(?:rev\s*\d+|v\d+(?:\.\d+)*[a-z]?)\b/gi, '')
+    .replace(/\b(?:full\s+release|cartridge)\b/gi, '')
+    .replace(/_/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const reordered = /,\s*The(?=\s+-|\s*$)/i.test(cleaned)
+    ? `The ${cleaned.replace(/,\s*The(?=\s+-|\s*$)/i, '').trim()}`
+    : cleaned;
+  return reordered.replace(/\s+-\s+/g, ' ').replace(/\bPokemon\b/gi, 'Pokémon').replace(/\s+/g, ' ').trim();
+}
+
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = new Array(b.length + 1);
+  const curr = new Array(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+export function computeBoxartSimilarity(queryTitle: string, candidateTitle: string): number {
+  const qCore = getCoreKey(queryTitle);
+  const cCore = getCoreKey(candidateTitle);
+  if (!qCore || !cCore) return 0;
+  if (qCore === cCore) return 1;
+
+  const qTokens = new Set(qCore.split(' ').filter(Boolean));
+  const cTokens = new Set(cCore.split(' ').filter(Boolean));
+  let inter = 0;
+  for (const t of qTokens) {
+    if (cTokens.has(t)) inter++;
+  }
+  const union = qTokens.size + cTokens.size - inter;
+  const jaccard = union > 0 ? inter / union : 0;
+  const maxLen = Math.max(qCore.length, cCore.length);
+  const editSim = maxLen > 0 ? 1 - levenshtein(qCore, cCore) / maxLen : 0;
+  return Math.max(jaccard, editSim * 0.85);
+}
+
+const SYSTEM_TAG_PATTERNS: Record<string, RegExp> = {
+  GB: /\b(game\s*boy|gb)\b/i,
+  GBC: /\b(game\s*boy\s*color|gbc)\b/i,
+  GBA: /\b(game\s*boy\s*advance|gba)\b/i,
+  SNES: /\b(super\s*nintendo|snes|sfc)\b/i,
+  SFC: /\b(super\s*nintendo|snes|sfc)\b/i,
+  NDS: /\b(nintendo\s*ds|nds)\b/i,
+};
+
+export function matchesSystemPlatform(candidateLabel: string, shortSystem?: string): boolean {
+  if (!shortSystem || !candidateLabel) return true;
+  const sysUpper = shortSystem.toUpperCase();
+  const mentionedSystems = Object.entries(SYSTEM_TAG_PATTERNS)
+    .filter(([, re]) => re.test(candidateLabel))
+    .map(([sys]) => sys);
+  if (mentionedSystems.length === 0) return true;
+  if (sysUpper === 'SFC' || sysUpper === 'SNES') {
+    return mentionedSystems.includes('SNES') || mentionedSystems.includes('SFC');
+  }
+  return mentionedSystems.includes(sysUpper);
 }
 
 /** Comparable "full" key: keeps region tags, for exact filename matches */
@@ -158,9 +235,13 @@ export function matchBoxartTitle(romName: string, titles: string[]): MatchResult
       bestCore = bestCore ? betterCandidate(c, bestCore) : c;
       continue;
     }
-    // Fuzzy: every rom core token appears in the candidate title.
+    // Fuzzy: every rom core token appears in the candidate title, with tight extra-token cap.
     // "Pokemon Crystal" -> "Pokemon - Crystal Version (USA)"
-    if (romTokens.length >= 2 && romTokens.every((t) => c.coreTokens.has(t))) {
+    if (
+      romTokens.length >= 2 &&
+      romTokens.every((t) => c.coreTokens.has(t)) &&
+      c.coreTokens.size - romTokens.length <= 3
+    ) {
       const withExtra = { ...c, extra: c.coreTokens.size - romTokens.length };
       bestFuzzy = bestFuzzy ? betterCandidate(withExtra, bestFuzzy, true) : withExtra;
     }
@@ -608,6 +689,44 @@ export async function searchOnlineBoxartCandidates(
   return results;
 }
 
+async function verifyImageUrlLoads(url: string): Promise<boolean> {
+  if (!url) return false;
+  if (typeof Image !== 'undefined') {
+    return new Promise((resolve) => {
+      let done = false;
+      const img = new Image();
+      const timer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          resolve(false);
+        }
+      }, 6000);
+      img.onload = () => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          resolve(img.naturalWidth > 0);
+        }
+      };
+      img.onerror = () => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          resolve(false);
+        }
+      };
+      img.referrerPolicy = 'no-referrer';
+      img.src = url;
+    });
+  }
+  try {
+    const res = await fetch(url, { method: 'HEAD' });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolve box art for a game and persist the verified URL in IndexedDB so
  * GameCoverImage can render it immediately without waiting for URL guesses.
@@ -615,12 +734,27 @@ export async function searchOnlineBoxartCandidates(
 export async function autoFetchAndCacheBoxart(game: any, force = false): Promise<string | null> {
   let url = await resolveBoxartUrl(game, force);
   if (!url) {
-    const query = game?.customTitle || game?.title || game?.fileName || '';
+    const rawQuery = game?.customTitle || game?.title || game?.fileName || '';
+    const query = normalizeBoxartSearchTitle(rawQuery);
     if (query) {
       const candidates = await searchOnlineBoxartCandidates(query, game);
-      const best = candidates.find((c) => c.source === 'LaunchBox') || candidates[0];
-      if (best?.url) url = best.url;
+      const scored = candidates
+        .filter((c) => matchesSystemPlatform(c.label, game?.shortSystem))
+        .map((c) => ({ c, score: computeBoxartSimilarity(query, c.label) }))
+        .filter((x) => x.score >= 0.6)
+        .sort((a, b) => {
+          if (Math.abs(b.score - a.score) > 0.05) return b.score - a.score;
+          return (a.c.source === 'LaunchBox' ? 0 : 1) - (b.c.source === 'LaunchBox' ? 0 : 1);
+        });
+      for (const item of scored) {
+        if (await verifyImageUrlLoads(item.c.url)) {
+          url = item.c.url;
+          break;
+        }
+      }
     }
+  } else if (!(await verifyImageUrlLoads(url))) {
+    url = null;
   }
   if (url && game?.id) {
     try {

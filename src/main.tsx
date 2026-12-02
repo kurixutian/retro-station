@@ -1,4 +1,5 @@
 import ReactDOM from 'react-dom/client';
+import { Capacitor } from '@capacitor/core';
 import App from './App';
 import './index.css';
 
@@ -21,6 +22,7 @@ if (import.meta.env.DEV) {
     }
   }
 } else if (
+  !Capacitor.isNativePlatform() &&
   'serviceWorker' in navigator &&
   (window.location.protocol === 'https:' ||
     window.location.hostname === 'localhost' ||

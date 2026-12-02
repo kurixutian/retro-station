@@ -2,6 +2,13 @@
 @tailwind components;
 @tailwind utilities;
 
+html.native-nds-active,
+body.native-nds-active,
+body.native-nds-active #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
 :root {
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);

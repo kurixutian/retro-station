@@ -55,6 +55,15 @@ export function usePadLayoutState(currentSystemKey: string) {
     return () => window.removeEventListener('retro_layout_updated', handleLayoutUpdate);
   }, [currentSystemKey]);
 
+  useEffect(() => {
+    const sp = getActiveSlot(false, currentSystemKey);
+    const sl = getActiveSlot(true, currentSystemKey);
+    setSlotPortrait(sp);
+    setSlotLandscape(sl);
+    setPadLayoutPortrait(loadPadLayout(false, sp, currentSystemKey));
+    setPadLayoutLandscape(loadPadLayout(true, sl, currentSystemKey));
+  }, [currentSystemKey]);
+
   const switchSlotPortrait = useCallback(
     (slot: LayoutSlot) => {
       setSlotPortrait(slot);

@@ -33,10 +33,9 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { Game, Theme, PadLayout, PadGroupId, SaveSlot } from '../../types';
-import { coreRatio, getGameDisplayTitle, EJS_CORES } from '../../constants/cores';
+import { coreRatio, getGameDisplayTitle, EJS_CORES, isNdsCore } from '../../constants/cores';
 import {
-  DEFAULT_PAD_LAYOUT,
-  DEFAULT_LANDSCAPE_PAD_LAYOUT,
+  getDefaultPadLayout,
   PAD_LABELS,
   LayoutSlot,
   getLayoutNames,
@@ -56,6 +55,24 @@ import type { RendererQuality } from '../../renderer/types';
 import { createSyntheticDepthPack } from '../../renderer/depthFixtures';
 import { resolveRuntimeEnhancementForRom } from '../../services/profileManager';
 import { buildPlayerHtml } from '../../services/emulator/playerBridge';
+import {
+  isNativeNdsSupported,
+  ensureNativeNdsRomCached,
+  startNativeNds,
+  stopNativeNds,
+  setNativeNdsViewport,
+  sendNativeNdsTouch,
+  pauseNativeNds,
+  resumeNativeNds,
+  loadNativeNdsState,
+} from '../../services/emulator/nativeNds';
+import {
+  startWasmMelonNds,
+  stopWasmMelonNds,
+  pauseWasmMelonNds,
+  resumeWasmMelonNds,
+  sendWasmMelonNdsTouch,
+} from '../../services/emulator/wasmMelonNds';
 import { haptics } from '../../services/haptics';
 import { PadGroup, SnapGuide } from '../controls/PadGroup';
 import { DpadControl } from '../controls/DpadControl';
@@ -66,6 +83,9 @@ interface InGameViewProps {
   theme: Theme;
   shaders: Record<string, any>;
   romUrl: string | null;
+  initialNativeSramBase64?: string;
+  initialNativeState?: Uint8Array;
+  initialWasmNdsSram?: Uint8Array;
   isPaused: boolean;
   setIsPaused: React.Dispatch<React.SetStateAction<boolean>>;
   isRewinding: boolean;
@@ -124,6 +144,9 @@ export const InGameView: React.FC<InGameViewProps> = ({
   theme,
   shaders,
   romUrl,
+  initialNativeSramBase64,
+  initialNativeState,
+  initialWasmNdsSram,
   isPaused,
   setIsPaused,
   isRewinding,
@@ -193,6 +216,126 @@ export const InGameView: React.FC<InGameViewProps> = ({
   const [isPoweringOff, setIsPoweringOff] = React.useState(false);
   const [isPoweringOn, setIsPoweringOn] = React.useState(true);
   const [emuReady, setEmuReady] = React.useState(false);
+  const isNds = isNdsCore(activeGame.core) || activeGame.shortSystem === 'NDS';
+  const useNativeNds = isNds && isNativeNdsSupported();
+  const useWasmMelonNds = isNds && !useNativeNds;
+  const nativeViewportRef = React.useRef<HTMLDivElement | null>(null);
+  const wasmCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const [nativeReady, setNativeReady] = React.useState(false);
+  const [wasmReady, setWasmReady] = React.useState(false);
+  const ndsTouchActiveRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!useNativeNds) return;
+    document.documentElement.classList.add('native-nds-active');
+    document.body.classList.add('native-nds-active');
+    return () => {
+      document.documentElement.classList.remove('native-nds-active');
+      document.body.classList.remove('native-nds-active');
+    };
+  }, [useNativeNds]);
+
+  const getNdsViewportRect = React.useCallback(() => {
+    const el = nativeViewportRef.current;
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    return {
+      x: Math.round(r.left * dpr),
+      y: Math.round(r.top * dpr),
+      width: Math.round(r.width * dpr),
+      height: Math.round(r.height * dpr),
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (!useNativeNds || !activeGame.real || !romUrl) {
+      setNativeReady(false);
+      return;
+    }
+    let cancelled = false;
+    setNativeReady(false);
+    (async () => {
+      try {
+        const romPath = await ensureNativeNdsRomCached(activeGame.id, romUrl);
+        if (cancelled) return;
+        const rect = getNdsViewportRect() || { x: 0, y: 0, width: 256, height: 384 };
+        await startNativeNds({
+          romPath,
+          sramBase64: initialNativeSramBase64,
+          ...rect,
+        });
+        if (cancelled) return;
+        if (initialNativeState && initialNativeState.length > 0) {
+          await loadNativeNdsState(initialNativeState).catch(() => false);
+        }
+        if (cancelled) return;
+        setNativeReady(true);
+        setEmuReady(true);
+        const syncedRect = getNdsViewportRect();
+        if (syncedRect) {
+          setNativeNdsViewport(syncedRect).catch(() => {});
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.error('Native NDS start failed', err);
+          showToast('Failed to start native NDS core');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      setNativeReady(false);
+      stopNativeNds().catch(() => {});
+    };
+  }, [useNativeNds, activeGame.id, activeGame.real, romUrl, initialNativeSramBase64, initialNativeState, getNdsViewportRect, showToast]);
+
+  React.useEffect(() => {
+    if (!useWasmMelonNds || !activeGame.real || !romUrl || !wasmCanvasRef.current) {
+      setWasmReady(false);
+      return;
+    }
+    let cancelled = false;
+    setWasmReady(false);
+    (async () => {
+      try {
+        const res = await fetch(romUrl);
+        const romBytes = new Uint8Array(await res.arrayBuffer());
+        if (cancelled || !wasmCanvasRef.current) return;
+        await startWasmMelonNds({
+          canvas: wasmCanvasRef.current,
+          romBytes,
+          romName: `${activeGame.title || activeGame.id}.nds`,
+          initialSram: initialWasmNdsSram,
+          initialState: initialNativeState,
+          muted: isMuted,
+        });
+        if (cancelled) return;
+        setWasmReady(true);
+        setEmuReady(true);
+      } catch (err) {
+        if (!cancelled) {
+          console.error('WASM melonDS start failed', err);
+          showToast('Failed to start NDS emulator');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      setWasmReady(false);
+      stopWasmMelonNds();
+    };
+  }, [useWasmMelonNds, activeGame.id, activeGame.real, activeGame.title, romUrl, initialWasmNdsSram, initialNativeState, showToast]);
+
+  React.useEffect(() => {
+    if (useNativeNds && nativeReady) {
+      (isPaused ? pauseNativeNds() : resumeNativeNds()).catch(() => {});
+    } else if (useWasmMelonNds && wasmReady) {
+      if (isPaused) pauseWasmMelonNds();
+      else resumeWasmMelonNds();
+    }
+  }, [useNativeNds, nativeReady, useWasmMelonNds, wasmReady, isPaused]);
   const [quickMenuOpen, setQuickMenuOpen] = React.useState(false);
   const [menuPosPortrait, setMenuPosPortrait] = React.useState<{ x: number; y: number }>(() => {
     try {
@@ -562,12 +705,12 @@ export const InGameView: React.FC<InGameViewProps> = ({
   }, [deckBox, isLandscape]);
 
   const activePadLayout = React.useMemo(() => {
-    const base = isLandscape ? DEFAULT_LANDSCAPE_PAD_LAYOUT : DEFAULT_PAD_LAYOUT;
+    const base = getDefaultPadLayout(isLandscape, systemKey);
     return { ...base, ...padLayout };
-  }, [padLayout, isLandscape]);
+  }, [padLayout, isLandscape, systemKey]);
 
   const scaledPadLayout = React.useMemo(() => {
-    const merged = { ...(isLandscape ? DEFAULT_LANDSCAPE_PAD_LAYOUT : DEFAULT_PAD_LAYOUT), ...padLayout };
+    const merged = { ...getDefaultPadLayout(isLandscape, systemKey), ...padLayout };
     if (padFitScale >= 0.999) return merged;
     const out = { ...merged } as PadLayout;
     (Object.keys(out) as PadGroupId[]).forEach((k) => {
@@ -577,16 +720,16 @@ export const InGameView: React.FC<InGameViewProps> = ({
       }
     });
     return out;
-  }, [padLayout, padFitScale, isLandscape]);
+  }, [padLayout, padFitScale, isLandscape, systemKey]);
 
   const movePad = React.useCallback(
     (id: PadGroupId, x: number, y: number) => {
       setPadLayout((l) => {
-        const curr = l[id] || (isLandscape ? DEFAULT_LANDSCAPE_PAD_LAYOUT[id] : DEFAULT_PAD_LAYOUT[id]) || { x: 0.5, y: 0.5, s: 1 };
+        const curr = l[id] || getDefaultPadLayout(isLandscape, systemKey)[id] || { x: 0.5, y: 0.5, s: 1 };
         return { ...l, [id]: { ...curr, x, y } };
       });
     },
-    [setPadLayout, isLandscape]
+    [setPadLayout, isLandscape, systemKey]
   );
 
   const scalePad = React.useCallback(
@@ -594,7 +737,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
       const pairedId: PadGroupId | undefined =
         id === 'select' ? 'start' : id === 'start' ? 'select' : id === 'btnL' ? 'btnR' : id === 'btnR' ? 'btnL' : undefined;
       setPadLayout((l) => {
-        const defaults = isLandscape ? DEFAULT_LANDSCAPE_PAD_LAYOUT : DEFAULT_PAD_LAYOUT;
+        const defaults = getDefaultPadLayout(isLandscape, systemKey);
         const curr = l[id] || defaults[id] || { x: 0.5, y: 0.5, s: 1 };
         const next: PadLayout = { ...l, [id]: { ...curr, s } };
         if (pairedId) {
@@ -604,7 +747,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
         return next;
       });
     },
-    [setPadLayout, isLandscape]
+    [setPadLayout, isLandscape, systemKey]
   );
 
   const safeBindPadButton = React.useCallback(
@@ -799,47 +942,99 @@ export const InGameView: React.FC<InGameViewProps> = ({
     return () => window.removeEventListener('retro_layout_updated', handleLayoutUpdate);
   }, [isLandscape, systemKey]);
 
-  const renderActions = () => (
-    <div
-      className="relative select-none touch-none flex items-center justify-center p-2"
-      style={{ contain: 'layout style', transform: 'translateZ(0)' }}
-    >
-      {/* Molded Recessed Shell Socket Bed with -25deg Rotation */}
+  const renderActions = () =>
+    isNds ? (
       <div
-        className="rounded-[40px] gb-socket-bed flex items-center gap-4 px-3.5 py-2.5 -rotate-[25deg] touch-none select-none"
+        className="relative select-none touch-none flex items-center justify-center p-1"
+        style={{ contain: 'layout style', transform: 'translateZ(0)' }}
       >
-        {/* Button B (Left in rotated frame -> lower-left physically) */}
-        <div className="flex flex-col items-center touch-none select-none">
+        <div className="grid grid-cols-3 grid-rows-3 gap-0.5 w-[132px] h-[132px] items-center justify-items-center touch-none select-none">
+          <div />
           <button
             type="button"
             tabIndex={0}
-            {...safeBindPadButton('actionB')}
-            className="relative rounded-full font-black text-base flex items-center justify-center touch-none select-none gb-action-dome before:content-[''] before:absolute before:-inset-1.5"
-            style={{ width: '3.4rem', height: '3.4rem' }}
-            aria-label="Button B"
-          />
-          <span className={`mt-1.5 text-[12px] font-black italic tracking-widest ${theme.accentText} dark:text-zinc-400 select-none pointer-events-none`}>
-            B
-          </span>
-        </div>
+            {...safeBindPadButton('actionX')}
+            className="relative w-11 h-11 rounded-full font-black text-xs flex items-center justify-center touch-none select-none gb-action-dome before:content-[''] before:absolute before:-inset-1"
+            aria-label="Button X"
+          >
+            <span className={`text-[11px] font-black ${theme.accentText} dark:text-zinc-200 pointer-events-none`}>X</span>
+          </button>
+          <div />
 
-        {/* Button A (Right in rotated frame -> upper-right physically) */}
-        <div className="flex flex-col items-center touch-none select-none">
+          <button
+            type="button"
+            tabIndex={0}
+            {...safeBindPadButton('actionY')}
+            className="relative w-11 h-11 rounded-full font-black text-xs flex items-center justify-center touch-none select-none gb-action-dome before:content-[''] before:absolute before:-inset-1"
+            aria-label="Button Y"
+          >
+            <span className={`text-[11px] font-black ${theme.accentText} dark:text-zinc-200 pointer-events-none`}>Y</span>
+          </button>
+          <div />
           <button
             type="button"
             tabIndex={0}
             {...safeBindPadButton('actionA')}
-            className="relative rounded-full font-black text-base flex items-center justify-center touch-none select-none gb-action-dome before:content-[''] before:absolute before:-inset-1.5"
-            style={{ width: '3.4rem', height: '3.4rem' }}
+            className="relative w-11 h-11 rounded-full font-black text-xs flex items-center justify-center touch-none select-none gb-action-dome before:content-[''] before:absolute before:-inset-1"
             aria-label="Button A"
-          />
-          <span className={`mt-1.5 text-[12px] font-black italic tracking-widest ${theme.accentText} dark:text-zinc-400 select-none pointer-events-none`}>
-            A
-          </span>
+          >
+            <span className={`text-[11px] font-black ${theme.accentText} dark:text-zinc-200 pointer-events-none`}>A</span>
+          </button>
+
+          <div />
+          <button
+            type="button"
+            tabIndex={0}
+            {...safeBindPadButton('actionB')}
+            className="relative w-11 h-11 rounded-full font-black text-xs flex items-center justify-center touch-none select-none gb-action-dome before:content-[''] before:absolute before:-inset-1"
+            aria-label="Button B"
+          >
+            <span className={`text-[11px] font-black ${theme.accentText} dark:text-zinc-200 pointer-events-none`}>B</span>
+          </button>
+          <div />
         </div>
       </div>
-    </div>
-  );
+    ) : (
+      <div
+        className="relative select-none touch-none flex items-center justify-center p-2"
+        style={{ contain: 'layout style', transform: 'translateZ(0)' }}
+      >
+        {/* Molded Recessed Shell Socket Bed with -25deg Rotation */}
+        <div
+          className="rounded-[40px] gb-socket-bed flex items-center gap-4 px-3.5 py-2.5 -rotate-[25deg] touch-none select-none"
+        >
+          {/* Button B (Left in rotated frame -> lower-left physically) */}
+          <div className="flex flex-col items-center touch-none select-none">
+            <button
+              type="button"
+              tabIndex={0}
+              {...safeBindPadButton('actionB')}
+              className="relative rounded-full font-black text-base flex items-center justify-center touch-none select-none gb-action-dome before:content-[''] before:absolute before:-inset-1.5"
+              style={{ width: '3.4rem', height: '3.4rem' }}
+              aria-label="Button B"
+            />
+            <span className={`mt-1.5 text-[12px] font-black italic tracking-widest ${theme.accentText} dark:text-zinc-400 select-none pointer-events-none`}>
+              B
+            </span>
+          </div>
+
+          {/* Button A (Right in rotated frame -> upper-right physically) */}
+          <div className="flex flex-col items-center touch-none select-none">
+            <button
+              type="button"
+              tabIndex={0}
+              {...safeBindPadButton('actionA')}
+              className="relative rounded-full font-black text-base flex items-center justify-center touch-none select-none gb-action-dome before:content-[''] before:absolute before:-inset-1.5"
+              style={{ width: '3.4rem', height: '3.4rem' }}
+              aria-label="Button A"
+            />
+            <span className={`mt-1.5 text-[12px] font-black italic tracking-widest ${theme.accentText} dark:text-zinc-400 select-none pointer-events-none`}>
+              A
+            </span>
+          </div>
+        </div>
+      </div>
+    );
 
   const renderBtnL = () => (
     <div
@@ -994,7 +1189,17 @@ export const InGameView: React.FC<InGameViewProps> = ({
   );
 
   const renderTransport = (compact = false) => (
-    <div className={`flex items-center justify-center ${compact ? 'gap-[72px]' : 'gap-1.5 w-[216px] grid grid-cols-3'} select-none touch-none`}>
+    <div
+      className={`flex items-center justify-center ${
+        compact
+          ? isNds
+            ? 'gap-[56px]'
+            : 'gap-[72px]'
+          : isNds
+            ? 'gap-2 w-[156px] grid grid-cols-2'
+            : 'gap-1.5 w-[216px] grid grid-cols-3'
+      } select-none touch-none`}
+    >
       {/* Pause Toggle */}
       <button
         type="button"
@@ -1030,63 +1235,65 @@ export const InGameView: React.FC<InGameViewProps> = ({
         {!compact && <span>{isPaused ? 'Resume' : 'Pause'}</span>}
       </button>
 
-      {/* Hold Rewind */}
-      <button
-        type="button"
-        aria-label="Hold to Rewind"
-        onKeyDown={(e) => {
-          if (e.key === ' ' || e.key === 'Enter') {
+      {/* Hold Rewind (hidden on NDS) */}
+      {!isNds && (
+        <button
+          type="button"
+          aria-label="Hold to Rewind"
+          onKeyDown={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              setIsRewinding(true);
+            }
+          }}
+          onKeyUp={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              setIsRewinding(false);
+            }
+          }}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            if (customizing) {
+              setSelectedPad('transport');
+              return;
+            }
+            try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch (err) {}
+            haptics.toggle();
             setIsRewinding(true);
-          }
-        }}
-        onKeyUp={(e) => {
-          if (e.key === ' ' || e.key === 'Enter') {
-            setIsRewinding(false);
-          }
-        }}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          if (customizing) {
-            setSelectedPad('transport');
-            return;
-          }
-          try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch (err) {}
-          haptics.toggle();
-          setIsRewinding(true);
-        }}
-        onPointerUp={(e) => {
-          try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch (err) {}
-          if (!customizing) setIsRewinding(false);
-        }}
-        onPointerCancel={(e) => {
-          try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch (err) {}
-          if (!customizing) setIsRewinding(false);
-        }}
-        onPointerLeave={(e) => {
-          try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch (err) {}
-          if (!customizing) setIsRewinding(false);
-        }}
-        onTouchEnd={() => {
-          if (!customizing) setIsRewinding(false);
-        }}
-        onTouchCancel={() => {
-          if (!customizing) setIsRewinding(false);
-        }}
-        onContextMenu={(e) => e.preventDefault()}
-        className={`relative flex items-center justify-center gap-1.5 ${
-          compact ? 'h-[28px] min-w-[92px] px-3.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-2' : 'py-1.5 px-2 min-h-[34px] rounded-lg text-[10px] font-bold'
-        } border transition-transform duration-75 active:scale-95 touch-none select-none tactile-btn ${
-          isRewinding
-            ? 'bg-amber-400 text-zinc-950 border-amber-200 shadow-lg'
-            : shaders.amoled
-              ? 'bg-black text-zinc-200 border-zinc-800 hover:bg-zinc-900'
-              : 'bg-zinc-950/80 text-zinc-200 border-white/10 hover:bg-zinc-900'
-        }`}
-        title="Hold to Rewind"
-      >
-        <Rewind className={compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
-        {!compact && <span>Rewind</span>}
-      </button>
+          }}
+          onPointerUp={(e) => {
+            try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch (err) {}
+            if (!customizing) setIsRewinding(false);
+          }}
+          onPointerCancel={(e) => {
+            try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch (err) {}
+            if (!customizing) setIsRewinding(false);
+          }}
+          onPointerLeave={(e) => {
+            try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch (err) {}
+            if (!customizing) setIsRewinding(false);
+          }}
+          onTouchEnd={() => {
+            if (!customizing) setIsRewinding(false);
+          }}
+          onTouchCancel={() => {
+            if (!customizing) setIsRewinding(false);
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+          className={`relative flex items-center justify-center gap-1.5 ${
+            compact ? 'h-[28px] min-w-[92px] px-3.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-2' : 'py-1.5 px-2 min-h-[34px] rounded-lg text-[10px] font-bold'
+          } border transition-transform duration-75 active:scale-95 touch-none select-none tactile-btn ${
+            isRewinding
+              ? 'bg-amber-400 text-zinc-950 border-amber-200 shadow-lg'
+              : shaders.amoled
+                ? 'bg-black text-zinc-200 border-zinc-800 hover:bg-zinc-900'
+                : 'bg-zinc-950/80 text-zinc-200 border-white/10 hover:bg-zinc-900'
+          }`}
+          title="Hold to Rewind"
+        >
+          <Rewind className={compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
+          {!compact && <span>Rewind</span>}
+        </button>
+      )}
 
       {/* Fast-Forward Speed Picker: 1x | 2x | 4x | 8x (cycles on tap) */}
       <button
@@ -1138,12 +1345,79 @@ export const InGameView: React.FC<InGameViewProps> = ({
   const isGb = activeGame.shortSystem === 'GB' || (activeGame.core === 'gambatte' && !isGbc);
   const screenRatio = coreRatio(activeGame.core, isLandscape);
 
+  const handleNdsPointer = React.useCallback(
+    (e: React.PointerEvent<HTMLElement>, phase: 'down' | 'move' | 'up') => {
+      if (customizing) return;
+      if (phase === 'move' && !ndsTouchActiveRef.current) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const normY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      if (phase === 'down') {
+        ndsTouchActiveRef.current = true;
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+      } else if (phase === 'up') {
+        ndsTouchActiveRef.current = false;
+        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
+      }
+      const pressed = phase !== 'up';
+      if (useNativeNds) {
+        sendNativeNdsTouch(normX, normY, pressed).catch(() => {});
+      } else if (useWasmMelonNds) {
+        sendWasmMelonNdsTouch(normX, normY, pressed);
+      }
+    },
+    [customizing, useNativeNds, useWasmMelonNds]
+  );
+
   const renderGameScreen = () => {
     const gameFilter = getComputedGameFilter(shaders, activeGame?.id);
 
     return (
       <>
-        {activeGame.real ? (
+        {useNativeNds ? (
+          <>
+            <div
+              ref={nativeViewportRef}
+              className="w-full h-full bg-transparent touch-none select-none"
+              onPointerDown={(e) => handleNdsPointer(e, 'down')}
+              onPointerMove={(e) => handleNdsPointer(e, 'move')}
+              onPointerUp={(e) => handleNdsPointer(e, 'up')}
+              onPointerCancel={(e) => handleNdsPointer(e, 'up')}
+            />
+            {(!romUrl || !nativeReady) && (
+              <CartridgeInstallOverlay
+                inline
+                game={activeGame}
+                title={getGameDisplayTitle(activeGame)}
+                mode="insert"
+              />
+            )}
+          </>
+        ) : useWasmMelonNds ? (
+          <>
+            <canvas
+              ref={wasmCanvasRef}
+              className="w-full h-full block bg-black touch-none select-none"
+              style={{
+                imageRendering: 'pixelated',
+                filter: gameFilter && gameFilter !== 'none' ? gameFilter : undefined,
+              }}
+              onPointerDown={(e) => handleNdsPointer(e, 'down')}
+              onPointerMove={(e) => handleNdsPointer(e, 'move')}
+              onPointerUp={(e) => handleNdsPointer(e, 'up')}
+              onPointerCancel={(e) => handleNdsPointer(e, 'up')}
+            />
+            {(!romUrl || !wasmReady) && (
+              <CartridgeInstallOverlay
+                inline
+                game={activeGame}
+                title={getGameDisplayTitle(activeGame)}
+                mode="insert"
+              />
+            )}
+          </>
+        ) : activeGame.real ? (
           <>
             {romUrl && (
               <iframe
@@ -1202,7 +1476,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
             backgroundImage: shaders.amoled
               ? 'linear-gradient(to right, rgba(0, 0, 0, 0.55) 0.5px, transparent 0.5px), linear-gradient(to bottom, rgba(0, 0, 0, 0.55) 0.5px, transparent 0.5px)'
               : 'linear-gradient(to right, rgba(15, 23, 42, 0.18) 0.5px, transparent 0.5px), linear-gradient(to bottom, rgba(15, 23, 42, 0.18) 0.5px, transparent 0.5px)',
-            backgroundSize: isGba ? '2px 2px' : '3px 3px',
+            backgroundSize: isGba || isNds ? '2px 2px' : '3px 3px',
             transform: 'translateZ(0)',
             willChange: 'transform',
             contain: 'strict',
@@ -1281,9 +1555,33 @@ export const InGameView: React.FC<InGameViewProps> = ({
   const screenScale = padLayout.screen?.s ?? 1;
   const screenY = padLayout.screen?.y ?? 0.5;
 
+  React.useEffect(() => {
+    if (!useNativeNds || !nativeReady) return;
+    const syncViewport = () => {
+      const rect = getNdsViewportRect();
+      if (rect) {
+        setNativeNdsViewport(rect).catch(() => {});
+      }
+    };
+    const raf = requestAnimationFrame(syncViewport);
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && nativeViewportRef.current) {
+      ro = new ResizeObserver(syncViewport);
+      ro.observe(nativeViewportRef.current);
+    }
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+      if (ro) ro.disconnect();
+    };
+  }, [useNativeNds, nativeReady, screenScale, screenY, isLandscape, shaders.edgeToEdge, getNdsViewportRect]);
+
   const renderCustomizer = () => {
     const activeKey = selectedPad;
-    const currentScale = padLayout[activeKey]?.s ?? (isLandscape ? DEFAULT_LANDSCAPE_PAD_LAYOUT[activeKey]?.s : DEFAULT_PAD_LAYOUT[activeKey]?.s) ?? 1;
+    const currentScale = padLayout[activeKey]?.s ?? getDefaultPadLayout(isLandscape, systemKey)[activeKey]?.s ?? 1;
     const isTransport = activeKey === 'transport';
     const isScreen = activeKey === 'screen';
 
@@ -1444,9 +1742,9 @@ export const InGameView: React.FC<InGameViewProps> = ({
             <button
               onClick={() => {
                 if (isLandscape) {
-                  setPadLayoutLandscape(DEFAULT_LANDSCAPE_PAD_LAYOUT);
+                  setPadLayoutLandscape(getDefaultPadLayout(true, systemKey));
                 } else {
-                  setPadLayoutPortrait(DEFAULT_PAD_LAYOUT);
+                  setPadLayoutPortrait(getDefaultPadLayout(false, systemKey));
                 }
                 showToast(`Reset Layout ${activeSlot} to default`);
               }}
@@ -1563,7 +1861,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
                 ? 'Select'
                 : key === 'start'
                 ? 'Start'
-                : '3-Btn'}
+                : isNds ? '2-Btn' : '3-Btn'}
             </button>
           ))}
         </div>
@@ -1575,7 +1873,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
         )}
         {selectedPad === 'transport' && (
           <div className="text-[10px] text-zinc-400 text-center">
-            Resizing 3-button bar dynamically fits the controls
+            Resizing {isNds ? '2-button' : '3-button'} bar dynamically fits the controls
           </div>
         )}
         {selectedPad !== 'transport' && selectedPad !== 'screen' && (
@@ -1597,7 +1895,9 @@ export const InGameView: React.FC<InGameViewProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 w-full overflow-hidden touch-none select-none ${shaders.amoled ? 'bg-black' : 'bg-zinc-950'}`}
+      className={`fixed inset-0 w-full overflow-hidden touch-none select-none ${
+        useNativeNds ? 'bg-transparent' : shaders.amoled ? 'bg-black' : 'bg-zinc-950'
+      }`}
       style={{ height: '100lvh', touchAction: 'none' }}
     >
       {/* Handheld Shell — portrait: flex-col, landscape: flex-row (game + controls side by side) */}
@@ -1605,7 +1905,11 @@ export const InGameView: React.FC<InGameViewProps> = ({
         className={`relative w-full h-full ${isLandscape ? '' : 'max-w-[560px]'} mx-auto flex ${
           isLandscape ? 'flex-row' : 'flex-col'
         } overflow-hidden ${
-          shaders.amoled ? 'bg-black border-zinc-900' : theme.shellBg
+          useNativeNds
+            ? 'bg-transparent border-zinc-900'
+            : shaders.amoled
+              ? 'bg-black border-zinc-900'
+              : theme.shellBg
         } ${isLandscape ? '' : 'safe-bottom'}`}
       >
         {/* Draggable Icon-Only Menu Trigger (Portrait: free X/Y; Landscape/Fullscreen: slides horizontally along bottom edge) */}
@@ -2066,7 +2370,11 @@ export const InGameView: React.FC<InGameViewProps> = ({
           className={`${isLandscape ? 'flex-1 min-w-0 h-full' : 'flex-none w-full'} ${
             shaders.edgeToEdge ? 'p-0' : 'p-2'
           } flex flex-col items-center justify-center relative ${
-            shaders.edgeToEdge || shaders.amoled ? 'bg-black' : theme.bezelBg
+            useNativeNds
+              ? 'bg-transparent'
+              : shaders.edgeToEdge || shaders.amoled || isNds
+                ? 'bg-black'
+                : theme.bezelBg
           }`}
           style={{
             order: 0,
@@ -2088,7 +2396,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
                   setSelectedPad('screen');
                 }
               }}
-              className={`relative bg-black overflow-hidden ${
+              className={`relative ${useNativeNds ? 'bg-transparent' : 'bg-black'} overflow-hidden ${
                 isPoweringOff ? 'crt-power-off' : isPoweringOn ? 'crt-power-on' : ''
               } ${
                 customizing && selectedPad === 'screen'
@@ -2097,13 +2405,13 @@ export const InGameView: React.FC<InGameViewProps> = ({
                   ? 'border-2 border-white/30 cursor-pointer'
                   : shaders.edgeToEdge
                   ? 'border-0 shadow-none'
-                  : isGba
+                  : isGba || isNds
                   ? 'border-2 border-zinc-800 shadow-2xl ring-1 ring-white/5'
                   : shaders.amoled
                   ? 'border-2 border-zinc-900 shadow-none'
                   : 'border-2 border-zinc-800 shadow-inner'
               } ${
-                shaders.edgeToEdge
+                shaders.edgeToEdge || isNds
                   ? 'rounded-none'
                   : isGba
                   ? 'rounded-xl'
@@ -2125,12 +2433,12 @@ export const InGameView: React.FC<InGameViewProps> = ({
                   ? `calc(100% * ${screenScale})`
                   : `min(100%, calc(48lvh * ${screenRatio} * ${screenScale}))`,
                 height: 'auto',
-                boxShadow: !shaders.edgeToEdge && !shaders.amoled && shaders.rgbBloom
+                boxShadow: !shaders.edgeToEdge && !shaders.amoled && (isNds || shaders.rgbBloom)
                   ? `0 0 24px ${theme.hex}2b`
                   : 'none',
                 filter: 'none',
                 transform: 'translateZ(0)',
-                contain: 'layout paint'
+                contain: isNds ? 'layout' : 'layout paint'
               }}
             >
               {renderGameScreen()}
@@ -2219,8 +2527,17 @@ export const InGameView: React.FC<InGameViewProps> = ({
 
             {/* Authentic Handheld Screen Lens Badge (Only when not in Edge-to-Edge mode) */}
             {!shaders.edgeToEdge && !isLandscape && (
-              <div className="w-full flex items-center justify-center pt-2 pb-0.5 select-none pointer-events-none">
-                {isGba ? (
+              <div className={`w-full flex items-center justify-center ${isNds ? 'pt-1.5 pb-0.5' : 'pt-2 pb-0.5'} select-none pointer-events-none`}>
+                {isNds ? (
+                  <div className="flex items-center gap-2 opacity-90 tracking-widest text-[11px] font-display">
+                    <span
+                      className="w-1.5 h-1.5 rounded-full accent-dot hardware-led"
+                      style={{ color: theme.hex }}
+                    />
+                    <span className="font-bold text-zinc-300">NINTENDO</span>
+                    <span className="italic font-bold text-sky-400 text-xs">DS</span>
+                  </div>
+                ) : isGba ? (
                   <div className="flex items-center gap-2 opacity-90 tracking-widest text-[11px] font-display">
                     <span
                       className="w-1.5 h-1.5 rounded-full accent-dot hardware-led"
@@ -2474,7 +2791,11 @@ export const InGameView: React.FC<InGameViewProps> = ({
         {!isLandscape && (
           <div
             ref={deckRef}
-            className="relative flex-1 min-h-0 bg-black overflow-hidden select-none touch-none"
+            className={`relative flex-1 min-h-0 overflow-hidden select-none touch-none ${
+              shaders.amoled ? 'bg-black' : isNds ? theme.deckBg : 'bg-black'
+            } ${
+              isNds ? 'border-t border-zinc-800/80' : ''
+            }`}
             style={{
               order: 1,
               paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 14px)',

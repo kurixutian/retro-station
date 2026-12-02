@@ -19,10 +19,86 @@ function getCoreKey(name) {
   const stripped = (name || '')
     .replace(/\.[a-z0-9]+$/i, '')
     .replace(/\[[^\]]*\]/g, '')
-    .replace(/\([^)]*\)/g, '');
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\b(?:rev\s*\d+|v\d+(?:\.\d+)*[a-z]?)\b/gi, '')
+    .replace(/\b(?:full\s+release|cartridge)\b/gi, '');
   let folded = normalizeForMatch(stripped);
   folded = folded.replace(/,\s*the(?=\s*-|\s*$)/g, '').replace(/^the /, '');
   return folded.replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function normalizeBoxartSearchTitle(name) {
+  const cleaned = (name || '')
+    .replace(/\.[a-z0-9]+$/i, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\b(?:rev\s*\d+|v\d+(?:\.\d+)*[a-z]?)\b/gi, '')
+    .replace(/\b(?:full\s+release|cartridge)\b/gi, '')
+    .replace(/_/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const reordered = /,\s*The(?=\s+-|\s*$)/i.test(cleaned)
+    ? `The ${cleaned.replace(/,\s*The(?=\s+-|\s*$)/i, '').trim()}`
+    : cleaned;
+  return reordered.replace(/\s+-\s+/g, ' ').replace(/\bPokemon\b/gi, 'Pokémon').replace(/\s+/g, ' ').trim();
+}
+
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = new Array(b.length + 1);
+  const curr = new Array(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+function computeBoxartSimilarity(queryTitle, candidateTitle) {
+  const qCore = getCoreKey(queryTitle);
+  const cCore = getCoreKey(candidateTitle);
+  if (!qCore || !cCore) return 0;
+  if (qCore === cCore) return 1;
+  const qTokens = new Set(qCore.split(' ').filter(Boolean));
+  const cTokens = new Set(cCore.split(' ').filter(Boolean));
+  let inter = 0;
+  for (const t of qTokens) {
+    if (cTokens.has(t)) inter++;
+  }
+  const union = qTokens.size + cTokens.size - inter;
+  const jaccard = union > 0 ? inter / union : 0;
+  const maxLen = Math.max(qCore.length, cCore.length);
+  const editSim = maxLen > 0 ? 1 - levenshtein(qCore, cCore) / maxLen : 0;
+  return Math.max(jaccard, editSim * 0.85);
+}
+
+const SYSTEM_TAG_PATTERNS = {
+  GB: /\b(game\s*boy|gb)\b/i,
+  GBC: /\b(game\s*boy\s*color|gbc)\b/i,
+  GBA: /\b(game\s*boy\s*advance|gba)\b/i,
+  SNES: /\b(super\s*nintendo|snes|sfc)\b/i,
+  SFC: /\b(super\s*nintendo|snes|sfc)\b/i,
+  NDS: /\b(nintendo\s*ds|nds)\b/i,
+};
+
+function matchesSystemPlatform(candidateLabel, shortSystem) {
+  if (!shortSystem || !candidateLabel) return true;
+  const sysUpper = shortSystem.toUpperCase();
+  const mentioned = Object.entries(SYSTEM_TAG_PATTERNS)
+    .filter(([, re]) => re.test(candidateLabel))
+    .map(([sys]) => sys);
+  if (mentioned.length === 0) return true;
+  if (sysUpper === 'SFC' || sysUpper === 'SNES') {
+    return mentioned.includes('SNES') || mentioned.includes('SFC');
+  }
+  return mentioned.includes(sysUpper);
 }
 
 function getFullKey(name) {
@@ -234,4 +310,24 @@ test('patched and modded ROM filenames fall back to base game boxart', () => {
 
   const r4 = matchBoxartTitle('Tetris DX Redux.gbc', GBC_TITLES);
   assert.equal(r4?.title, 'Tetris DX (World) (SGB Enhanced) (GB Compatible).png');
+});
+
+test('boxartResolver normalizes titles, rejects ROM hack false matches, and enforces platform', () => {
+  assert.equal(
+    normalizeBoxartSearchTitle('Pokemon - Emerald Version (USA) [Rev 1] v1.1 Full Release.gba'),
+    'Pokémon Emerald Version'
+  );
+  assert.equal(
+    normalizeBoxartSearchTitle('Legend of Zelda, The - Minish Cap (USA) Cartridge.gba'),
+    'The Legend of Zelda Minish Cap'
+  );
+
+  // ROM hack should NOT match an unrelated commercial title
+  assert.equal(matchBoxartTitle('Generation 3 Evolved v1.2.gba', GBC_TITLES), null);
+  assert.ok(computeBoxartSimilarity('Generation 3 Evolved', 'Generation of Chaos (PS2)') < 0.6);
+
+  // Official title with (USA) / Rev 1 / Pokemon matches cleanly
+  assert.ok(computeBoxartSimilarity('Pokemon Emerald', 'Pokémon - Emerald Version (USA)') >= 0.6);
+  assert.equal(matchesSystemPlatform('Pokémon Emerald (GBA)', 'GBA'), true);
+  assert.equal(matchesSystemPlatform('Pokémon HeartGold (NDS)', 'GBA'), false);
 });

@@ -25,6 +25,18 @@ const SETTINGS_SYNC_KEYS: string[] = [
   'retro_layout_names_landscape',
   'retro_pad_slot_portrait',
   'retro_pad_slot_landscape',
+  'retro_nds_pad_layout_portrait',
+  'retro_nds_pad_layout_landscape',
+  'retro_nds_pad_layout_portrait_1',
+  'retro_nds_pad_layout_portrait_2',
+  'retro_nds_pad_layout_portrait_3',
+  'retro_nds_pad_layout_landscape_1',
+  'retro_nds_pad_layout_landscape_2',
+  'retro_nds_pad_layout_landscape_3',
+  'retro_nds_layout_names_portrait',
+  'retro_nds_layout_names_landscape',
+  'retro_nds_pad_slot_portrait',
+  'retro_nds_pad_slot_landscape',
 ];
 
 export function collectSettingsSnapshot(): Record<string, string> {

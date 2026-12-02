@@ -1,7 +1,34 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 
 import { Game, SaveSlot, PadLayout, PadGroupId, Theme } from './types';
-import { CORE_MAP } from './constants/cores';
+import { CORE_MAP, isNdsCore } from './constants/cores';
+import {
+  isNativeNdsSupported,
+  sendNativeNdsButton,
+  setNativeNdsFastForward,
+  pauseNativeNds,
+  resumeNativeNds,
+  stopNativeNds,
+  getNativeNdsSram,
+  getNativeNdsState,
+  loadNativeNdsState,
+  encodeBytesToBase64,
+} from './services/emulator/nativeNds';
+import {
+  isValidMelonDsState,
+  sendWasmMelonNdsButton,
+  setWasmMelonNdsFastForward,
+  pauseWasmMelonNds,
+  resumeWasmMelonNds,
+  setWasmMelonNdsMuted,
+  stopWasmMelonNds,
+  getWasmMelonNdsSram,
+  getWasmMelonNdsState,
+  loadWasmMelonNdsState,
+  getWasmMelonNdsFps,
+  captureWasmMelonNdsScreenshot,
+} from './services/emulator/wasmMelonNds';
+import { isDsv, dsvToRawSrm } from './services/emulator/ndsSaveFormat';
 import { THEMES } from './constants/themes';
 import {
   EMU_INPUT_MAP,
@@ -161,13 +188,29 @@ function applySlotUpdates(
 async function readSavedSlotsFromIdb(): Promise<SlotUpdateRecord[]> {
   const entries = await idbGetEntriesByPrefix('state:');
   const pendingSlots: SlotUpdateRecord[] = [];
+  const nativeNds = isNativeNdsSupported();
   for (const [key, val] of entries) {
     const parts = key.split(':');
     const slotN = parseInt(parts[parts.length - 1], 10);
-    const gId = parts.slice(1, parts.length - 1).join(':');
+    const maybeEngine = parts.length >= 4 ? parts[parts.length - 2] : '';
+    const isUnifiedMelon = maybeEngine === 'melonds';
+    const isLegacyEngine = maybeEngine === 'native-melondsds' || maybeEngine === 'wasm-desmume2015';
+    if (isLegacyEngine) {
+      if (!nativeNds || maybeEngine !== 'native-melondsds') continue;
+    }
+    const gId = isUnifiedMelon || isLegacyEngine
+      ? parts.slice(1, parts.length - 2).join(':')
+      : parts.slice(1, parts.length - 1).join(':');
     if (val && gId && slotN) pendingSlots.push({ gId, slotN, key, val });
   }
   return pendingSlots;
+}
+
+function getStateSlotKey(gameId: string, core: string | undefined, slotNumber: number): string {
+  if (isNdsCore(core)) {
+    return `state:${gameId}:melonds:${slotNumber}`;
+  }
+  return `state:${gameId}:${slotNumber}`;
 }
 
 const STUB_GAME: Game = {
@@ -206,6 +249,9 @@ export default function App() {
   const pendingRtcRef = useRef<any>(null);
   const hasUserInteractedRef = useRef(false);
   const [romUrl, setRomUrl] = useState<string | null>(null);
+  const [initialNativeSramBase64, setInitialNativeSramBase64] = useState<string | undefined>(undefined);
+  const [initialNativeState, setInitialNativeState] = useState<Uint8Array | undefined>(undefined);
+  const [initialWasmNdsSram, setInitialWasmNdsSram] = useState<Uint8Array | undefined>(undefined);
   const prevRomUrlRef = useRef<string | null>(null);
   useEffect(() => {
     if (prevRomUrlRef.current && prevRomUrlRef.current !== romUrl) {
@@ -586,7 +632,10 @@ export default function App() {
   const [isRewinding, setIsRewinding] = useState(false);
   // 0 = off; 2 / 3 / 4 / 8 = fast-forward multiplier
   const [ffSpeed, setFfSpeed] = useState<number>(0);
-  const currentSystemKey = 'default';
+  const isNdsActive = isNdsCore(activeGame?.core);
+  const isNativeNdsActive = isNdsActive && isNativeNdsSupported();
+  const isWasmMelonNdsActive = isNdsActive && !isNativeNdsSupported();
+  const currentSystemKey = isNdsActive ? 'nds' : 'default';
 
   useEffect(() => {
     const active = currentView === 'ingame' && !isPaused;
@@ -669,6 +718,14 @@ export default function App() {
     if (down) {
       hasUserInteractedRef.current = true;
     }
+    if (isNativeNdsActive) {
+      sendNativeNdsButton(name, down).catch(() => {});
+      return;
+    }
+    if (isWasmMelonNdsActive) {
+      sendWasmMelonNdsButton(name, down);
+      return;
+    }
     const win = emuFrameRef.current?.contentWindow as any;
     if (!win) return;
 
@@ -708,7 +765,7 @@ export default function App() {
         target.dispatchEvent(ev);
       } catch (e) {}
     }
-  }, []);
+  }, [isNativeNdsActive, isWasmMelonNdsActive]);
 
   const setButtonDown = useCallback((name: string) => {
     keysRef.current[name] = true;
@@ -733,8 +790,16 @@ export default function App() {
       }
       if (e.data?.type === 'ejs-srm-update') {
         if (hasUserInteractedRef.current && activeGame?.id && e.data?.save) {
-          const srmArr = normalizeBinaryData(e.data.save);
+          let srmArr = normalizeBinaryData(e.data.save);
           if (srmArr) {
+            if (isNdsCore(activeGame.core)) {
+              try {
+                srmArr = dsvToRawSrm(srmArr);
+              } catch (err) {
+                console.warn('[App] Skipping corrupt/unrecognized NDS save update:', err);
+                return;
+              }
+            }
             idbPut(`srm:${activeGame.id}`, srmArr).catch(() => {});
             markLocalSaveModified(`srm:${activeGame.id}`).catch(() => {});
           }
@@ -779,7 +844,7 @@ export default function App() {
     };
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
-  }, [activeGame?.id, isMuted]);
+  }, [activeGame?.core, activeGame?.id, isMuted]);
 
   const [fps, setFps] = useState(60);
   const [rendererDiags, setRendererDiags] = useState<RendererDiagnosticsSnapshot | null>(null);
@@ -949,6 +1014,10 @@ export default function App() {
     setIsMuted(next);
     soundFX.muted = next;
     try {
+      if (isWasmMelonNdsActive) {
+        setWasmMelonNdsMuted(next);
+        return;
+      }
       const win = emuFrameRef.current?.contentWindow as any;
       win?.setAudioMuted?.(next);
       const emu = getEmu();
@@ -1407,8 +1476,33 @@ export default function App() {
         setRomUrl(URL.createObjectURL(blob));
         hasUserInteractedRef.current = false;
         const normAuto = autoSt ? normalizeBinaryData(autoSt) : null;
-        pendingStateRef.current = resolvedSlotState || normAuto;
-        pendingSrmRef.current = srm ? normalizeBinaryData(srm) : null;
+        const nextPendingState = resolvedSlotState || normAuto;
+        pendingStateRef.current = nextPendingState;
+        const validMelonState =
+          isNdsCore(resolvedGame.core) && nextPendingState && isValidMelonDsState(nextPendingState)
+            ? nextPendingState
+            : undefined;
+        setInitialNativeState(validMelonState);
+        let normSrm = srm ? normalizeBinaryData(srm) : null;
+        if (normSrm && isNdsCore(resolvedGame.core) && isDsv(normSrm)) {
+          try {
+            normSrm = dsvToRawSrm(normSrm);
+          } catch (err) {
+            console.warn('[App] Ignoring corrupt .dsv save on launch:', err);
+            normSrm = null;
+          }
+        }
+        pendingSrmRef.current = normSrm;
+        setInitialNativeSramBase64(
+          isNdsCore(resolvedGame.core) && isNativeNdsSupported() && normSrm && normSrm.length > 0
+            ? encodeBytesToBase64(normSrm)
+            : undefined
+        );
+        setInitialWasmNdsSram(
+          isNdsCore(resolvedGame.core) && !isNativeNdsSupported() && normSrm && normSrm.length > 0
+            ? normSrm
+            : undefined
+        );
         pendingRtcRef.current = rtc ? normalizeBinaryData(rtc) : null;
 
         setIsPaused(false);
@@ -1432,16 +1526,26 @@ export default function App() {
 
   const saveStateToGameSlot = useCallback(async (game: Game, slotNumber: number) => {
     if (game.real) {
+      const useNativeNds = isNdsCore(game.core) && isNativeNdsSupported();
+      const useWasmMelon = isNdsCore(game.core) && !isNativeNdsSupported();
       const win = emuFrameRef.current?.contentWindow as any;
       const emu = getEmu();
-      let rawState = null;
-      try { rawState = win?.getStateData?.() || emu?.gameManager?.getState(); } catch (e) {}
+      let rawState: any = null;
+      try {
+        rawState = useNativeNds
+          ? await getNativeNdsState()
+          : useWasmMelon
+          ? getWasmMelonNdsState()
+          : (win?.getStateData?.() || emu?.gameManager?.getState());
+      } catch (e) {}
       const emuState = normalizeBinaryData(rawState);
-      if (!emuState) { showToast('Emulator not ready yet'); return; }
+      if (!emuState || emuState.length === 0) { showToast('Emulator not ready yet'); return; }
 
       let shot: string | null = null;
       try {
-        if (typeof win?.captureGameScreenshot === 'function') {
+        if (useWasmMelon) {
+          shot = captureWasmMelonNdsScreenshot();
+        } else if (typeof win?.captureGameScreenshot === 'function') {
           shot = await win.captureGameScreenshot();
         }
       } catch (e) {}
@@ -1488,7 +1592,7 @@ export default function App() {
       }
 
       const timeStr0 = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      const slotIdbKey = `state:${game.id}:${slotNumber}`;
+      const slotIdbKey = getStateSlotKey(game.id, game.core, slotNumber);
       setSavesByGameId((prev) => {
         const existing = prev[game.id] || createEmptySlotsForGame(game.id);
         return {
@@ -1547,12 +1651,26 @@ export default function App() {
           raw = rec?.emuState || rec?.emuStateBase64 || rec?.stateData?.emuState;
         }
         const stateToLoad = normalizeBinaryData(raw);
-        const win = emuFrameRef.current?.contentWindow as any;
         if (stateToLoad) {
-          if (win?.loadStateData) {
-            win.loadStateData(stateToLoad);
+          if (isNdsCore(game.core)) {
+            if (!isValidMelonDsState(stateToLoad)) {
+              showToast('Incompatible or corrupt NDS save state');
+              return;
+            }
+            const loaded = isNativeNdsSupported()
+              ? await loadNativeNdsState(stateToLoad)
+              : loadWasmMelonNdsState(stateToLoad);
+            if (!loaded) {
+              showToast('Failed to load NDS save state');
+              return;
+            }
           } else {
-            getEmu()?.gameManager.loadState(stateToLoad);
+            const win = emuFrameRef.current?.contentWindow as any;
+            if (win?.loadStateData) {
+              win.loadStateData(stateToLoad);
+            } else {
+              getEmu()?.gameManager.loadState(stateToLoad);
+            }
           }
         }
       } catch (e) {
@@ -1579,17 +1697,17 @@ export default function App() {
         )
       };
     });
-    idbDelete(`state:${gameId}:${slotNumber}`)
-      .then(() => markLocalSaveModified(`state:${gameId}:${slotNumber}`))
+    const targetGame = games.find((g) => g.id === gameId);
+    const slotIdbKey = getStateSlotKey(gameId, targetGame?.core, slotNumber);
+    idbDelete(slotIdbKey)
+      .then(() => markLocalSaveModified(slotIdbKey))
       .catch(console.error);
     showToast(`Cleared Slot #${slotNumber}`);
-  }, [showToast]);
+  }, [games, showToast]);
 
   const flushLiveProgress = useCallback(async (includeFullState = true) => {
     if (currentView !== 'ingame' || !activeGame?.id || !activeGame?.real) return;
     if (!hasUserInteractedRef.current) return;
-    const win = emuFrameRef.current?.contentWindow as any;
-    if (!win) return;
     const areBytesEqual = (a: Uint8Array | null, b: Uint8Array | null) => {
       if (!a || !b || a.length !== b.length) return false;
       const step = a.length > 65536 ? 16 : 1;
@@ -1598,14 +1716,41 @@ export default function App() {
       }
       return true;
     };
-    try {
-      const srm = normalizeBinaryData(win.getSrmData?.(false));
-      if (srm && srm.length > 0) {
-        let nonEmpty = false;
-        for (let i = 0; i < srm.length; i += 4) {
-          if (srm[i] !== 0 && srm[i] !== 255) { nonEmpty = true; break; }
+    const isNonEmptySrm = (buf: Uint8Array) => {
+      for (let i = 0; i < buf.length; i += 4) {
+        if (buf[i] !== 0 && buf[i] !== 255) return true;
+      }
+      return false;
+    };
+
+    if (isNativeNdsActive || isWasmMelonNdsActive) {
+      try {
+        const srm = isNativeNdsActive ? await getNativeNdsSram() : getWasmMelonNdsSram();
+        if (srm && srm.length > 0 && isNonEmptySrm(srm)) {
+          const prevSrm = normalizeBinaryData(await idbGet(`srm:${activeGame.id}`).catch(() => null));
+          if (!areBytesEqual(srm, prevSrm)) {
+            await idbPut(`srm:${activeGame.id}`, srm).catch(() => {});
+            markLocalSaveModified(`srm:${activeGame.id}`);
+          }
         }
-        if (nonEmpty) {
+      } catch (e) {}
+      return;
+    }
+
+    const win = emuFrameRef.current?.contentWindow as any;
+    if (!win) return;
+    try {
+      let srm = normalizeBinaryData(win.getSrmData?.(false));
+      if (srm && srm.length > 0 && isNonEmptySrm(srm)) {
+        if (isNdsCore(activeGame.core)) {
+          try {
+            srm = dsvToRawSrm(srm);
+          } catch (err) {
+            console.warn('[App] Skipping corrupt/unrecognized NDS save flush:', err);
+            srm = null;
+          }
+        }
+        if (srm && srm.length > 0) {
           const prevSrm = normalizeBinaryData(await idbGet(`srm:${activeGame.id}`).catch(() => null));
           if (!areBytesEqual(srm, prevSrm)) {
             await idbPut(`srm:${activeGame.id}`, srm).catch(() => {});
@@ -1632,7 +1777,7 @@ export default function App() {
         }
       }
     } catch (e) {}
-  }, [activeGame?.core, activeGame?.id, activeGame?.real, activeGame?.shortSystem, currentView]);
+  }, [activeGame?.core, activeGame?.id, activeGame?.real, activeGame?.shortSystem, currentView, isNativeNdsActive, isWasmMelonNdsActive]);
 
   const handleReturnHome = useCallback(async () => {
     setInGameMenuOpen(false);
@@ -1646,6 +1791,11 @@ export default function App() {
 
     // 2. Teardown active emulator instance so no loops or audio linger
     try {
+      if (isNativeNdsActive) {
+        stopNativeNds().catch(() => {});
+      } else if (isWasmMelonNdsActive) {
+        stopWasmMelonNds();
+      }
       const win = emuFrameRef.current?.contentWindow as any;
       if (typeof win?.destroyEmulator === 'function') {
         win.destroyEmulator();
@@ -1676,7 +1826,7 @@ export default function App() {
   useEffect(() => {
     if (currentView !== 'ingame' || !activeGame?.id || !activeGame?.real) return;
     const timer = setInterval(() => {
-      flushLiveProgress(true);
+      flushLiveProgress(!isNdsActive);
     }, 15000);
     const onHide = () => {
       flushLiveProgress(true);
@@ -1696,7 +1846,21 @@ export default function App() {
     if (!game) return;
     const win = emuFrameRef.current?.contentWindow as any;
     let srmBytes: any = null;
-    if (currentView === 'ingame' && activeGame?.id === game.id && win?.getSrmData) {
+    if (isNativeNdsActive && currentView === 'ingame' && activeGame?.id === game.id) {
+      try {
+        srmBytes = await getNativeNdsSram();
+        if (srmBytes && srmBytes.length > 0) {
+          await idbPut(`srm:${game.id}`, srmBytes).catch(() => {});
+        }
+      } catch (e) {}
+    } else if (isWasmMelonNdsActive && currentView === 'ingame' && activeGame?.id === game.id) {
+      try {
+        srmBytes = getWasmMelonNdsSram();
+        if (srmBytes && srmBytes.length > 0) {
+          await idbPut(`srm:${game.id}`, srmBytes).catch(() => {});
+        }
+      } catch (e) {}
+    } else if (currentView === 'ingame' && activeGame?.id === game.id && win?.getSrmData) {
       try {
         srmBytes = win.getSrmData();
         if (srmBytes && srmBytes.length > 0) {
@@ -1710,6 +1874,11 @@ export default function App() {
       } catch (e) {}
     }
     let normalized = normalizeBinaryData(srmBytes);
+    if (normalized && isNdsCore(game.core) && isDsv(normalized)) {
+      try {
+        normalized = dsvToRawSrm(normalized);
+      } catch {}
+    }
     if (!normalized || normalized.length === 0) {
       showToast('No in-game battery save found yet — save inside the game first');
       return;
@@ -1845,6 +2014,11 @@ export default function App() {
         return;
       }
       try {
+        if (isWasmMelonNdsActive) {
+          const measured = getWasmMelonNdsFps();
+          setFps((prev) => (prev === measured ? prev : measured));
+          return;
+        }
         const win = emuFrameRef.current?.contentWindow as any;
         const measured = typeof win?.getMeasuredFps === 'function' ? win.getMeasuredFps() : 60;
         const clamped = Number.isFinite(measured) && measured > 0 ? Math.min(60, Math.round(measured)) : 60;
@@ -1867,6 +2041,11 @@ export default function App() {
     }
     const readDiags = () => {
       try {
+        if (isWasmMelonNdsActive) {
+          const measured = getWasmMelonNdsFps();
+          setFps((prev) => (prev === measured ? prev : measured));
+          return;
+        }
         const win = emuFrameRef.current?.contentWindow as any;
         const diag =
           typeof win?.getRendererDiagnostics === 'function' ? win.getRendererDiagnostics() : null;
@@ -1888,6 +2067,14 @@ export default function App() {
 
   useEffect(() => {
     try {
+      if (isNativeNdsActive) {
+        setNativeNdsFastForward(ffSpeed > 1, ffSpeed > 1 ? ffSpeed : 1).catch(() => {});
+        return;
+      }
+      if (isWasmMelonNdsActive) {
+        setWasmMelonNdsFastForward(ffSpeed > 1, ffSpeed > 1 ? ffSpeed : 1);
+        return;
+      }
       const win = emuFrameRef.current?.contentWindow as any;
       if (typeof win?.setFastForward === 'function') {
         win.setFastForward(ffSpeed > 1, ffSpeed);
@@ -1922,11 +2109,20 @@ export default function App() {
         if (down) win?.simulateButton?.(k, true);
       });
     } catch (e) {}
-  }, [ffSpeed]);
+  }, [ffSpeed, isNativeNdsActive, isWasmMelonNdsActive]);
 
   useEffect(() => {
     if (!activeGame.real) return;
     try {
+      if (isNativeNdsActive) {
+        (isPaused ? pauseNativeNds() : resumeNativeNds()).catch(() => {});
+        return;
+      }
+      if (isWasmMelonNdsActive) {
+        if (isPaused) pauseWasmMelonNds();
+        else resumeWasmMelonNds();
+        return;
+      }
       const win = emuFrameRef.current?.contentWindow as any;
       if (typeof win?.setPaused === 'function') {
         win.setPaused(isPaused);
@@ -1946,11 +2142,12 @@ export default function App() {
         win?.setAudioMuted?.(isMuted);
       }
     } catch (e) {}
-  }, [activeGame.real, isPaused, isMuted]);
+  }, [activeGame.real, isPaused, isMuted, isNativeNdsActive, isWasmMelonNdsActive]);
 
   useEffect(() => {
     if (!activeGame.real) return;
     try {
+      if (isNativeNdsActive || isWasmMelonNdsActive) return;
       const win = emuFrameRef.current?.contentWindow as any;
       if (typeof win?.setRewind === 'function') {
         win.setRewind(isRewinding);
@@ -2100,7 +2297,7 @@ export default function App() {
   }, [getPadButtonRef, setButtonDown, setButtonUp]);
 
   return (
-    <div className={`min-h-[100vh] min-h-[100lvh] w-full ${shaders.amoled ? 'bg-black text-zinc-100' : theme.appBg} font-sans select-none overflow-x-hidden`}>
+    <div className={`min-h-[100vh] min-h-[100lvh] w-full ${isNativeNdsActive ? 'bg-transparent text-zinc-100' : shaders.amoled ? 'bg-black text-zinc-100' : theme.appBg} font-sans select-none overflow-x-hidden`}>
       {/* Hidden File Input for ROMs */}
       <input
         ref={romInputRef}
@@ -2176,6 +2373,9 @@ export default function App() {
           theme={theme}
           shaders={shaders}
           romUrl={romUrl}
+          initialNativeSramBase64={initialNativeSramBase64}
+          initialNativeState={initialNativeState}
+          initialWasmNdsSram={initialWasmNdsSram}
           isPaused={isPaused}
           setIsPaused={setIsPaused}
           isRewinding={isRewinding}

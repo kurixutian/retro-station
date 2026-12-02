@@ -16,7 +16,7 @@ import { DEFAULT_TIER3_CONFIG } from '../../renderer/hd2dTypes';
 import type { ResolvedRuntimeEnhancement } from '../../services/profileManager';
 import { resolveRuntimeEnhancementForRom } from '../../services/profileManager';
 import { Game, Theme } from '../../types';
-import { getGameDisplayTitle } from '../../constants/cores';
+import { getGameDisplayTitle, isNdsCore } from '../../constants/cores';
 import { haptics } from '../../services/haptics';
 import { ModalShell } from '../common/ModalShell';
 import { getSyncStatus } from '../../cloudSync';
@@ -71,6 +71,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   rendererDiagnostics = null,
 }) => {
   const [activePanel, setActivePanel] = useState<SettingsPanel>('menu');
+  const isNds = Boolean(activeGame && (isNdsCore(activeGame.core) || activeGame.shortSystem === 'NDS'));
   const [scopePerGame, setScopePerGame] = useState<boolean>(false);
   const [runtimeProfile, setRuntimeProfile] = useState<ResolvedRuntimeEnhancement | null>(null);
   const [reduceMotion, setReduceMotion] = useState(() => {
@@ -421,49 +422,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
 
-              <button
-                type="button"
-                role="switch"
-                aria-checked={shaders.experimentalGraphics !== false}
-                onClick={() => {
-                  const enabled = shaders.experimentalGraphics !== false;
-                  if (updateShaderPatch) {
-                    updateShaderPatch(
-                      { experimentalGraphics: !enabled },
-                      !enabled ? 'Experimental Graphics Enabled' : 'Experimental Graphics Disabled',
-                      null
-                    );
-                  } else {
-                    toggleShader('experimentalGraphics');
-                  }
-                }}
-                className={`w-full text-left p-3.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-3 tactile-btn focus-visible:outline-none ${theme.focusRing} ${
-                  shaders.experimentalGraphics !== false
-                    ? theme.isLight
-                      ? 'accent-surface text-zinc-900'
-                      : 'accent-surface text-white'
-                    : theme.isLight
-                      ? 'bg-stone-200/80 border-stone-300 text-zinc-800 hover:bg-stone-200'
-                      : 'bg-zinc-900/70 border-zinc-800 text-zinc-300 hover:bg-zinc-900'
-                }`}
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className={`w-2.5 h-2.5 rounded-full ${shaders.experimentalGraphics !== false ? 'accent-dot' : theme.isLight ? 'bg-stone-400' : 'bg-zinc-600'}`} />
-                    <span className={`text-sm font-bold ${theme.isLight ? 'text-zinc-900' : 'text-white'}`}>Experimental Graphics</span>
+              {!isNds && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={shaders.experimentalGraphics !== false}
+                  onClick={() => {
+                    const enabled = shaders.experimentalGraphics !== false;
+                    if (updateShaderPatch) {
+                      updateShaderPatch(
+                        { experimentalGraphics: !enabled },
+                        !enabled ? 'Experimental Graphics Enabled' : 'Experimental Graphics Disabled',
+                        null
+                      );
+                    } else {
+                      toggleShader('experimentalGraphics');
+                    }
+                  }}
+                  className={`w-full text-left p-3.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-3 tactile-btn focus-visible:outline-none ${theme.focusRing} ${
+                    shaders.experimentalGraphics !== false
+                      ? theme.isLight
+                        ? 'accent-surface text-zinc-900'
+                        : 'accent-surface text-white'
+                      : theme.isLight
+                        ? 'bg-stone-200/80 border-stone-300 text-zinc-800 hover:bg-stone-200'
+                        : 'bg-zinc-900/70 border-zinc-800 text-zinc-300 hover:bg-zinc-900'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className={`w-2.5 h-2.5 rounded-full ${shaders.experimentalGraphics !== false ? 'accent-dot' : theme.isLight ? 'bg-stone-400' : 'bg-zinc-600'}`} />
+                      <span className={`text-sm font-bold ${theme.isLight ? 'text-zinc-900' : 'text-white'}`}>Experimental Graphics</span>
+                    </div>
+                    <p className={`text-xs leading-snug ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`}>
+                      {shaders.experimentalGraphics !== false
+                        ? 'Pixel Enhanced, Depth-Aware, and HD-2D modes are available.'
+                        : 'Uses original emulator output and hides experimental graphics controls.'}
+                    </p>
                   </div>
-                  <p className={`text-xs leading-snug ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`}>
-                    {shaders.experimentalGraphics !== false
-                      ? 'Pixel Enhanced, Depth-Aware, and HD-2D modes are available.'
-                      : 'Uses original emulator output and hides experimental graphics controls.'}
-                  </p>
-                </div>
-                <div className={`shrink-0 w-12 h-6 rounded-full transition-colors p-0.5 flex items-center ${shaders.experimentalGraphics !== false ? 'justify-end' : theme.isLight ? 'bg-stone-300 border border-stone-400 justify-start' : 'bg-zinc-800 border border-zinc-700 justify-start'}`} style={{ backgroundColor: shaders.experimentalGraphics !== false ? theme.hex : undefined }}>
-                  <div className="w-5 h-5 rounded-full bg-white shadow-md" />
-                </div>
-              </button>
+                  <div className={`shrink-0 w-12 h-6 rounded-full transition-colors p-0.5 flex items-center ${shaders.experimentalGraphics !== false ? 'justify-end' : theme.isLight ? 'bg-stone-300 border border-stone-400 justify-start' : 'bg-zinc-800 border border-zinc-700 justify-start'}`} style={{ backgroundColor: shaders.experimentalGraphics !== false ? theme.hex : undefined }}>
+                    <div className="w-5 h-5 rounded-full bg-white shadow-md" />
+                  </div>
+                </button>
+              )}
 
-              {shaders.experimentalGraphics !== false && (
+              {!isNds && shaders.experimentalGraphics !== false && (
                 <>
               {/* Visual Enhancement Tier Selector */}
               <div className="space-y-3">
@@ -975,7 +978,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     },
                     {
                       key: 'gbGrid',
-                      title: 'Game Boy LCD Grid Lines',
+                      title: isNds ? 'DS LCD Grid Lines' : 'Game Boy LCD Grid Lines',
                       desc: 'Dot-matrix pixel grid overlay (combines with AMOLED black!)'
                     },
                     {
@@ -993,7 +996,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       title: 'CRT Curved Glass',
                       desc: 'Rounded Trinitron-style cabinet bezel corners'
                     }
-                  ].map((item) => {
+                  ].filter((item) => !isNds || (item.key !== 'rgbBloom' && item.key !== 'crtCurve')).map((item) => {
                     const checked = shaders[item.key];
                     return (
                       <button

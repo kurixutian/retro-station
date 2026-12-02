@@ -87,3 +87,19 @@ test('Tier 1 renderer controls are wired across App, SettingsModal, and InGameVi
   assert.match(inGameSrc, /ejs-set-renderer-config/);
   assert.match(inGameSrc, /toggleVisualModeAb/);
 });
+
+test('NDS player uses desmume2015, disables rewind/preserveDrawingBuffer, and bypasses HD-2D shaders', async () => {
+  const { buildPlayerHtml } = await import('../src/services/emulator/playerBridge.ts');
+  const html = buildPlayerHtml('desmume2015', 'rom.nds', 'Test DS');
+  const match = html.match(/<div id="game"><\/div><script>([\s\S]*?)<\/script><script src=/);
+  assert.ok(match, 'inline NDS player script block should exist');
+  assert.doesNotThrow(() => new vm.Script(match[1]), 'inline NDS player script must be syntactically valid JS');
+
+  assert.match(html, /window\.EJS_core="desmume2015"/);
+  assert.match(html, /window\.EJS_threads=_canThread/);
+  assert.match(html, /window\.EJS_rewindEnabled=false/);
+  assert.match(html, /preserveDrawingBuffer=false/);
+  assert.match(html, /nds-bypass/);
+  assert.ok(!/_fboA/.test(html), 'NDS must bypass Tier 1-3 HD-2D FBOs');
+  assert.ok(!/preserveDrawingBuffer=true/.test(html), 'NDS must not force preserveDrawingBuffer=true');
+});
