@@ -47,6 +47,29 @@ public class NativeNdsPlugin extends Plugin {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private GLRetroView retroView;
     private boolean isRunning = false;
+    private String currentScreenLayout = "top-bottom";
+
+    private void applyScreenLayoutVariables(GLRetroView view) {
+        if (view == null) return;
+        String layoutDesc = null;
+        String ratioDesc = null;
+        String smallDesc = null;
+        try {
+            Variable[] vars = view.getVariables();
+            if (vars != null) {
+                for (Variable v : vars) {
+                    if ("melonds_screen_layout1".equals(v.getKey())) layoutDesc = v.getDescription();
+                    else if ("melonds_hybrid_ratio".equals(v.getKey())) ratioDesc = v.getDescription();
+                    else if ("melonds_hybrid_small_screen".equals(v.getKey())) smallDesc = v.getDescription();
+                }
+            }
+        } catch (Throwable ignored) {}
+        view.updateVariables(
+            new Variable("melonds_screen_layout1", currentScreenLayout, layoutDesc),
+            new Variable("melonds_hybrid_ratio", "3", ratioDesc),
+            new Variable("melonds_hybrid_small_screen", "bottom", smallDesc)
+        );
+    }
 
     private String sanitizeId(String raw) {
         if (raw == null || raw.trim().isEmpty()) return "nds_rom";
@@ -146,6 +169,7 @@ public class NativeNdsPlugin extends Plugin {
         String sramBase64 = call.getString("sramBase64");
         String rawLayout = call.getString("screenLayout", "top-bottom");
         String screenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
+        currentScreenLayout = screenLayout;
 
         getActivity().runOnUiThread(() -> {
             try {
@@ -216,6 +240,7 @@ public class NativeNdsPlugin extends Plugin {
                     GLRetroView current = retroView;
                     if (current == null || !isRunning) return;
                     try {
+                        applyScreenLayoutVariables(current);
                         Variable[] vars = current.getVariables();
                         for (Variable v : vars) {
                             Log.i(TAG, "VAR " + v.getKey() + "=" + v.getValue() + " (" + v.getDescription() + ")");
@@ -248,6 +273,7 @@ public class NativeNdsPlugin extends Plugin {
         String sramBase64 = call.getString("sramBase64");
         String rawLayout = call.getString("screenLayout", "top-bottom");
         String screenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
+        currentScreenLayout = screenLayout;
 
         getActivity().runOnUiThread(() -> {
             if (retroView == null) {
@@ -271,16 +297,12 @@ public class NativeNdsPlugin extends Plugin {
     @PluginMethod
     public void setScreenLayout(PluginCall call) {
         String rawLayout = call.getString("layout", "top-bottom");
-        String layout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
+        currentScreenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
 
         getActivity().runOnUiThread(() -> {
             if (retroView != null && isRunning) {
                 try {
-                    retroView.updateVariables(
-                        new Variable("melonds_screen_layout1", layout, null),
-                        new Variable("melonds_hybrid_ratio", "3", null),
-                        new Variable("melonds_hybrid_small_screen", "bottom", null)
-                    );
+                    applyScreenLayoutVariables(retroView);
                     retroView.requestLayout();
                 } catch (Throwable t) {
                     Log.w(TAG, "setScreenLayout error", t);
