@@ -32,7 +32,7 @@ export const LIBRETRO_SYSTEM_MAP: Record<string, string> = {
 };
 
 export const coreRatio = (core: string, isLandscape: boolean = false): number => {
-  if (isNdsCore(core)) return 2 / 3;
+  if (isNdsCore(core)) return isLandscape ? 16 / 9 : 2 / 3;
   return ({ gambatte: 10 / 9, mgba: 3 / 2 }[core] || 10 / 9);
 };
 

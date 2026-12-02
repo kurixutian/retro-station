@@ -116,7 +116,7 @@ export const PatchManagerModal: React.FC<PatchManagerModalProps> = ({
     setUpdatedExisting(false);
 
     if (!patchFile) {
-      setErrorMsg('Please select a .bps or .ups patch file.');
+      setErrorMsg('Please select a .bps, .ups, or .xdelta patch file.');
       return;
     }
 
@@ -232,7 +232,7 @@ export const PatchManagerModal: React.FC<PatchManagerModalProps> = ({
           </div>
           <div>
             <h2 id="patch-manager-title" className="text-base font-black leading-tight">
-              ROM Patcher (BPS / UPS)
+              ROM Patcher (BPS / UPS / XDELTA)
             </h2>
             <p className={`text-[11px] ${isLight ? 'text-stone-600' : 'text-zinc-400'}`}>
               Patch a ROM in-browser without overwriting your original game.
@@ -359,7 +359,7 @@ export const PatchManagerModal: React.FC<PatchManagerModalProps> = ({
         {/* Step 2: Patch File */}
         <div className="space-y-2">
           <label className="text-xs font-black uppercase tracking-wider opacity-80 block">
-            2. Patch File (.bps / .ups)
+            2. Patch File (.bps / .ups / .xdelta)
           </label>
           <input
             ref={patchInputRef}
@@ -385,7 +385,7 @@ export const PatchManagerModal: React.FC<PatchManagerModalProps> = ({
           >
             <span className="truncate flex items-center gap-2">
               <FileCode2 className="w-4 h-4 shrink-0 opacity-70" />
-              <span>{patchFile ? patchFile.name : 'Choose .bps or .ups patch file'}</span>
+              <span>{patchFile ? patchFile.name : 'Choose .bps, .ups, or .xdelta patch file'}</span>
             </span>
             <Upload className="w-4 h-4 shrink-0 opacity-70" />
           </button>

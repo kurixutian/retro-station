@@ -18,6 +18,8 @@ import {
   Wand2,
   Star,
   ArrowUpDown,
+  ChevronDown,
+  Check,
 } from 'lucide-react';
 import { haptics } from '../../services/haptics';
 import { Game, Theme } from '../../types';
@@ -272,19 +274,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return selected;
   }, [featuredGame, featuredIndex, shuffledPool]);
 
-  // ── Mobile Overflow Menu (secondary header actions) ──────────────────────
+  // ── Mobile Overflow Menu & Custom Sort Popover ─────────────────────────
   const [actionsMenuOpen, setActionsMenuOpen] = React.useState(false);
   const actionsMenuRef = React.useRef<HTMLDivElement>(null);
+  const [sortMenuOpen, setSortMenuOpen] = React.useState(false);
+  const sortMenuRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
-    if (!actionsMenuOpen) return;
+    if (!actionsMenuOpen && !sortMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (actionsMenuOpen && actionsMenuRef.current && !actionsMenuRef.current.contains(target)) {
         setActionsMenuOpen(false);
+      }
+      if (sortMenuOpen && sortMenuRef.current && !sortMenuRef.current.contains(target)) {
+        setSortMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setActionsMenuOpen(false);
+      if (e.key === 'Escape') {
+        setActionsMenuOpen(false);
+        setSortMenuOpen(false);
+      }
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -292,7 +303,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [actionsMenuOpen]);
+  }, [actionsMenuOpen, sortMenuOpen]);
 
   return (
     <div className={`relative pb-16 min-h-[100vh] min-h-[100lvh] ${theme.isLight ? 'bg-[#eae6dd] text-zinc-900' : 'bg-[#0a0a0c] text-zinc-100'}`}>
@@ -332,7 +343,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <Cloud className="w-4 h-4" />
               <span className="hidden md:inline text-xs font-semibold">Cloud</span>
               {cloudStatus === 'idle' && (
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+                <span className="w-1.5 h-1.5 rounded-full accent-dot shrink-0" aria-hidden="true" />
               )}
             </button>
 
@@ -465,11 +476,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               ref={carouselRef}
               onScroll={handleCarouselScroll}
               className="flex w-full overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar"
+              style={{ scrollSnapType: 'x mandatory' }}
             >
               {games.map((slideGame) => (
                 <div
                   key={`hero-slide-${slideGame.id}`}
-                  className="w-full shrink-0 snap-center relative min-h-[11.5rem] sm:min-h-[14rem] flex flex-col justify-end"
+                  className="min-w-full w-full shrink-0 snap-start snap-always relative min-h-[11.5rem] sm:min-h-[14rem] flex flex-col justify-end"
+                  style={{ scrollSnapAlign: 'start', scrollSnapStop: 'always' }}
                 >
                   <div className="absolute inset-0">
                     <GameCoverImage
@@ -753,25 +766,77 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               ))}
             </div>
 
-            <div className="relative flex items-center shrink-0">
-              <ArrowUpDown className={`w-3 h-3 absolute left-2 pointer-events-none ${
-                theme.isLight ? 'text-[#575654]' : 'text-[#8e8e93]'
-              }`} />
-              <select
-                aria-label="Sort cartridge binder"
-                value={binderSort}
-                onChange={(e) => switchBinderSort(e.target.value as BinderSortMode)}
-                className={`pl-6 pr-2 py-1 rounded-lg border text-xs font-semibold outline-none cursor-pointer transition ${
-                  theme.isLight
-                    ? 'bg-[#dedad0] border-[#cfcac0] text-[#121214]'
-                    : 'bg-[#131316] border-[#222227] text-[#f4f4f6]'
-                }`}
-              >
-                <option value="default">Default</option>
-                <option value="title">A–Z</option>
-                <option value="recent">Recent</option>
-                <option value="system">System</option>
-              </select>
+            <div className="relative shrink-0" ref={sortMenuRef}>
+              {(() => {
+                const sortOptions: { id: BinderSortMode; label: string }[] = [
+                  { id: 'default', label: 'Default' },
+                  { id: 'title', label: 'A–Z' },
+                  { id: 'recent', label: 'Recent' },
+                  { id: 'system', label: 'System' },
+                ];
+                const activeSortLabel = sortOptions.find((o) => o.id === binderSort)?.label || 'Default';
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setSortMenuOpen((o) => !o)}
+                      aria-label="Sort cartridge binder"
+                      aria-haspopup="menu"
+                      aria-expanded={sortMenuOpen}
+                      className={`px-2.5 py-1 rounded-lg border text-xs font-semibold tactile-btn transition flex items-center gap-1.5 cursor-pointer ${
+                        theme.isLight
+                          ? 'bg-[#dedad0] hover:bg-[#d5d0c5] border-[#cfcac0] text-[#121214]'
+                          : 'bg-[#131316] hover:bg-[#1a1a1f] border-[#222227] text-[#f4f4f6]'
+                      }`}
+                    >
+                      <ArrowUpDown className={`w-3 h-3 ${theme.isLight ? 'text-[#575654]' : 'text-[#8e8e93]'}`} />
+                      <span>{activeSortLabel}</span>
+                      <ChevronDown className={`w-3 h-3 transition-transform ${sortMenuOpen ? 'rotate-180' : ''} ${
+                        theme.isLight ? 'text-[#575654]' : 'text-[#8e8e93]'
+                      }`} />
+                    </button>
+
+                    {sortMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Sort options"
+                        className={`absolute right-0 top-[calc(100%+8px)] z-30 w-40 rounded-2xl border shadow-xl hardware-panel p-1.5 space-y-0.5 ${
+                          theme.isLight
+                            ? 'border-[#cfcac0] bg-[#eae6dd] text-[#121214]'
+                            : 'border-[#222227] bg-[#131316] text-[#f4f4f6]'
+                        }`}
+                      >
+                        {sortOptions.map((opt) => {
+                          const isSelected = binderSort === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={isSelected}
+                              onClick={() => {
+                                haptics.selection();
+                                switchBinderSort(opt.id);
+                                setSortMenuOpen(false);
+                              }}
+                              className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition text-left cursor-pointer ${
+                                isSelected
+                                  ? `${theme.accentSoft} font-bold`
+                                  : theme.isLight
+                                  ? 'text-[#121214] hover:bg-[#dedad0]'
+                                  : 'text-[#f4f4f6] hover:bg-[#1c1c22]'
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           </div>
 
@@ -804,7 +869,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border-zinc-800'
                       }`}
                     >
-                      <Wand2 className="w-4 h-4 text-emerald-500" />
+                      <Wand2 className={`w-4 h-4 ${theme.accentText}`} />
                       <span>ROM Patcher</span>
                     </button>
                   )}
@@ -906,11 +971,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         e.stopPropagation();
                         onLaunchGame(game);
                       }}
-                      className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 border opacity-80 group-hover:opacity-100 transition active:scale-90 ${
-                        theme.isLight
-                          ? 'bg-[#dedad0] hover:bg-[#8d1d5c] hover:text-white text-[#121214] border-[#cfcac0]'
-                          : 'bg-[#1c1c21] hover:bg-emerald-500 hover:text-black text-[#f4f4f6] border-[#2c2c34]'
-                      }`}
+                      className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 border opacity-85 group-hover:opacity-100 transition active:scale-90 ${theme.accentBg} border-transparent`}
                       title={`Play ${getGameDisplayTitle(game)}`}
                       aria-label={`Play ${getGameDisplayTitle(game)}`}
                     >
@@ -922,13 +983,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {/* Quick Add ROM Bay in List View */}
                 <button
                   onClick={onTriggerAddRom}
-                  className={`w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl border-2 border-dashed transition group tactile-btn ${
+                  className={`w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl border-2 border-dashed accent-border-hover transition group tactile-btn ${
                     theme.isLight
-                      ? 'border-stone-300 hover:border-emerald-500 bg-stone-200/50 hover:bg-stone-200 text-stone-700'
-                      : 'border-zinc-800 hover:border-emerald-500/60 bg-black/40 hover:bg-zinc-900/80 text-zinc-300'
+                      ? 'border-stone-300 bg-stone-200/50 hover:bg-stone-200 text-stone-700'
+                      : 'border-zinc-800 bg-black/40 hover:bg-zinc-900/80 text-zinc-300'
                   }`}
                 >
-                  <Plus className={`w-4 h-4 group-hover:text-emerald-500 ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`} />
+                  <Plus className={`w-4 h-4 group-hover:text-[var(--accent)] ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`} />
                   <span className="text-xs font-bold">Insert New Cartridge (.gb, .gbc, .gba, .nds, .zip, .rar)</span>
                 </button>
               </div>
@@ -949,18 +1010,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {/* Quick Add ROM Bay in 3-Col Compact Grid */}
                 <button
                   onClick={onTriggerAddRom}
-                  className={`rounded-xl border-2 border-dashed p-2 flex flex-col items-center justify-center gap-1.5 min-h-[150px] transition group tactile-btn ${
+                  className={`rounded-xl border-2 border-dashed p-2 flex flex-col items-center justify-center gap-1.5 min-h-[150px] accent-border-hover transition group tactile-btn ${
                     theme.isLight
-                      ? 'border-stone-300 hover:border-emerald-500 bg-stone-200/50 hover:bg-stone-200'
-                      : 'border-zinc-800 hover:border-emerald-500/60 bg-black/40 hover:bg-zinc-900/80'
+                      ? 'border-stone-300 bg-stone-200/50 hover:bg-stone-200'
+                      : 'border-zinc-800 bg-black/40 hover:bg-zinc-900/80'
                   }`}
                 >
-                  <div className={`w-9 h-9 rounded-xl border flex items-center justify-center transition ${
+                  <div className={`w-9 h-9 rounded-xl border flex items-center justify-center transition group-hover:bg-[var(--accent-soft-bg)] group-hover:border-[var(--accent-soft-border)] ${
                     theme.isLight
-                      ? 'bg-stone-300 group-hover:bg-emerald-500/20 border-stone-400'
-                      : 'bg-zinc-900 group-hover:bg-emerald-500/20 border-zinc-800'
+                      ? 'bg-stone-300 border-stone-400'
+                      : 'bg-zinc-900 border-zinc-800'
                   }`}>
-                    <Plus className={`w-5 h-5 group-hover:text-emerald-500 ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`} />
+                    <Plus className={`w-5 h-5 group-hover:text-[var(--accent)] ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`} />
                   </div>
                   <span className={`text-[11px] font-bold text-center leading-tight ${theme.isLight ? 'text-zinc-900' : 'text-zinc-200'}`}>Insert Cartridge</span>
                 </button>
@@ -981,18 +1042,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {/* Empty Binder Slot: Quick "Add ROM" Bay */}
                 <button
                   onClick={onTriggerAddRom}
-                  className={`rounded-2xl border-2 border-dashed p-4 flex flex-col items-center justify-center gap-2 min-h-[200px] transition group tactile-btn ${
+                  className={`rounded-2xl border-2 border-dashed p-4 flex flex-col items-center justify-center gap-2 min-h-[200px] accent-border-hover transition group tactile-btn ${
                     theme.isLight
-                      ? 'border-stone-300 hover:border-emerald-500 bg-stone-200/50 hover:bg-stone-200'
-                      : 'border-zinc-800 hover:border-emerald-500/60 bg-black/40 hover:bg-zinc-900/80'
+                      ? 'border-stone-300 bg-stone-200/50 hover:bg-stone-200'
+                      : 'border-zinc-800 bg-black/40 hover:bg-zinc-900/80'
                   }`}
                 >
-                  <div className={`w-11 h-11 rounded-2xl border flex items-center justify-center transition ${
+                  <div className={`w-11 h-11 rounded-2xl border flex items-center justify-center transition group-hover:bg-[var(--accent-soft-bg)] group-hover:border-[var(--accent-soft-border)] ${
                     theme.isLight
-                      ? 'bg-stone-300 group-hover:bg-emerald-500/20 border-stone-400'
-                      : 'bg-zinc-900 group-hover:bg-emerald-500/20 border-zinc-800'
+                      ? 'bg-stone-300 border-stone-400'
+                      : 'bg-zinc-900 border-zinc-800'
                   }`}>
-                    <Plus className={`w-6 h-6 group-hover:text-emerald-500 ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`} />
+                    <Plus className={`w-6 h-6 group-hover:text-[var(--accent)] ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`} />
                   </div>
                   <span className={`text-xs font-bold ${theme.isLight ? 'text-zinc-900' : 'text-zinc-200'}`}>Insert New Cartridge</span>
                   <span className={`text-[10px] text-center leading-tight ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`}>

@@ -4,7 +4,9 @@
  * BPS Spec: https://www.romhacking.net/documents/746/
  */
 
-export const MAX_PATCHED_ROM_BYTES = 128 * 1024 * 1024; // 128 MB hard safety ceiling
+import { applyXdeltaPatch } from './xdeltaPatcher.ts';
+
+export const MAX_PATCHED_ROM_BYTES = 512 * 1024 * 1024; // 512 MB hard safety ceiling (supports NDS ROMs)
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -314,8 +316,11 @@ export function applyRomPatch(
     if (patch[0] === 0x55 && patch[1] === 0x50 && patch[2] === 0x53 && patch[3] === 0x31) {
       return applyUpsPatch(source, patch, options);
     }
+    if (patch[0] === 0xd6 && patch[1] === 0xc3 && patch[2] === 0xc4) {
+      return applyXdeltaPatch(source, patch, options);
+    }
   }
-  throw new Error('Unsupported patch format. Expected a .bps (BPS1) or .ups (UPS1) patch file.');
+  throw new Error('Unsupported patch format. Expected a .bps (BPS1), .ups (UPS1), or .xdelta (VCDIFF) patch file.');
 }
 
 export function buildPatchedRomFileName(romFileName: string, patchFileName: string): string {

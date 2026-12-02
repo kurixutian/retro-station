@@ -247,37 +247,79 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
     setGameTitleEditValue('');
   };
 
+  const isCompactInGame = currentView === 'ingame' && (initialMode === 'save' || initialMode === 'load');
+
   return (
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
       labelledBy="save-slots-title"
       closeOnScrim
-      panelClassName={`w-full max-w-2xl max-h-[88vh] shadow-xl ${
+      panelClassName={`w-full ${isCompactInGame ? 'max-w-md' : 'max-w-2xl'} max-h-[88vh] shadow-xl ${
         theme?.isLight
           ? 'bg-[#eae6dd] border-[#cfcac0] text-[#121214]'
           : 'bg-[#131316] border-[#222227] text-[#f4f4f6]'
       }`}
     >
-      {/* Dialog Header Banner */}
-      <div className="relative p-5 bg-[#18181c] flex-none border-b border-black/40">
-        <div className="absolute inset-0">
-          <GameCoverImage key={`${targetGame.id}-${artRefreshKey}`} game={targetGame} imgClassName="opacity-65" />
-        </div>
-        <div className="absolute inset-0 bg-zinc-950/70" />
-        <div className="relative z-10 flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-black/60 text-amber-300 border border-amber-400/30">
-                {targetGame.system}
+      {isCompactInGame ? (
+        <div className={`flex-none flex items-center justify-between gap-2 px-4 py-3 border-b ${
+          theme?.isLight ? 'border-[#cfcac0] bg-[#dedad0]' : 'border-[#222227] bg-[#0a0a0c]'
+        }`}>
+          <div className="min-w-0">
+            <h2 id="save-slots-title" className={`font-display text-sm font-bold leading-tight ${
+              theme?.isLight ? 'text-[#121214]' : 'text-[#f4f4f6]'
+            }`}>
+              {initialMode === 'save' ? 'Save State' : 'Load State'}
+            </h2>
+            <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+              <span className={`text-[11px] truncate ${theme?.isLight ? 'text-stone-600' : 'text-zinc-400'}`}>
+                {getGameDisplayTitle(targetGame)}
+              </span>
+              <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold shrink-0 ${
+                theme?.isLight ? 'bg-stone-300/80 text-stone-700' : 'bg-zinc-800 text-zinc-300'
+              }`}>
+                {targetGame.shortSystem || targetGame.system}
               </span>
             </div>
-            <h2 id="save-slots-title" className="text-xl sm:text-2xl font-black text-white">{getGameDisplayTitle(targetGame)}</h2>
+          </div>
+          <button
+            onClick={onClose}
+            className={`p-1.5 rounded-lg tactile-btn border shrink-0 ${
+              theme?.isLight
+                ? 'bg-[#eae6dd] hover:bg-white text-zinc-700 border-[#cfcac0]'
+                : 'bg-[#1c1c21] text-[#8e8e93] hover:text-white border-[#222227]'
+            }`}
+            aria-label="Close"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      ) : (
+        <>
+      {/* Dialog Header Banner (Compact Library Details) */}
+      <div className="relative p-4 bg-[#18181c] flex-none border-b border-black/40">
+        <div className="absolute inset-0">
+          <GameCoverImage key={`${targetGame.id}-${artRefreshKey}`} game={targetGame} imgClassName="opacity-45" />
+        </div>
+        <div className="absolute inset-0 bg-zinc-950/75" />
+        <div className="relative z-10 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-12 h-12 rounded-xl overflow-hidden border border-white/15 bg-black/50 shrink-0">
+              <GameCoverImage key={`${targetGame.id}-thumb-${artRefreshKey}`} game={targetGame} />
+            </div>
+            <div className="min-w-0">
+              <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-black bg-black/60 text-amber-300 border border-amber-400/30 mb-0.5">
+                {targetGame.shortSystem || targetGame.system}
+              </span>
+              <h2 id="save-slots-title" className="text-base sm:text-lg font-black text-white truncate">
+                {getGameDisplayTitle(targetGame)}
+              </h2>
+            </div>
           </div>
 
           <button
             onClick={onClose}
-            className="p-2 rounded-full bg-black/50 hover:bg-black/80 text-zinc-200 border border-white/15 tactile-btn"
+            className="p-1.5 rounded-lg bg-black/50 hover:bg-black/80 text-zinc-200 border border-white/15 tactile-btn shrink-0"
             aria-label="Close"
           >
             <X className="w-4 h-4" />
@@ -285,14 +327,14 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
         </div>
 
         {/* Primary Play & Actions Bar */}
-        <div className="relative z-10 mt-3.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="relative z-10 mt-3 flex flex-wrap items-center justify-between gap-2">
           {currentView === 'home' && (
             <button
               onClick={() => launchGame(targetGame)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-zinc-950 text-xs font-bold shadow-md tactile-btn transition"
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold shadow-md tactile-btn transition ${theme?.accentBg || 'accent-bg'}`}
               title={`Play ${getGameDisplayTitle(targetGame)}`}
             >
-              <Play className="w-4 h-4 fill-current" />
+              <Play className="w-3.5 h-3.5 fill-current" />
               <span>Play</span>
             </button>
           )}
@@ -309,7 +351,7 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
             <button
               type="button"
               onClick={() => setManageMenuOpen((o) => !o)}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold tactile-btn transition ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold tactile-btn transition ${
                 theme?.isLight
                   ? 'bg-stone-200/90 hover:bg-stone-300 text-stone-800 border-stone-300'
                   : 'bg-zinc-900/90 hover:bg-zinc-800 text-zinc-200 hover:text-white border-zinc-800 hover:border-zinc-600'
@@ -408,7 +450,7 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
                     }`}
                   >
                     <Wand2 className="w-4 h-4 shrink-0" />
-                    <span>Patch ROM (.bps / .ups)</span>
+                    <span>Patch ROM (.bps / .ups / .xdelta)</span>
                   </button>
                 )}
 
@@ -448,11 +490,11 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
                   ROM Identity: {targetGame.gameCode || targetGame.shortSystem}
                   {targetGame.sha256 ? ` • ${targetGame.sha256.slice(0, 10)}…` : ''}
                 </div>
-                <div className="opacity-75 truncate">
-                  {profileMatch?.profile
-                    ? `${profileMatch.status === 'compatible' ? 'Verified' : 'Mismatch'}: ${profileMatch.profile.gameId} v${profileMatch.profile.profileVersion}`
-                    : 'No profile installed (Tier 1 & HD-2D Diorama available)'}
-                </div>
+                {profileMatch?.profile && (
+                  <div className="opacity-75 truncate">
+                    {`${profileMatch.status === 'compatible' ? 'Verified' : 'Mismatch'}: ${profileMatch.profile.gameId} v${profileMatch.profile.profileVersion}`}
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <input
@@ -545,76 +587,68 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
           </div>
         )}
       </div>
+        </>
+      )}
 
-      {/* Per-Game Save State Slots Grid */}
-      <div className="p-4 sm:p-5 space-y-3 flex-1 overflow-y-auto modal-scroll">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className={`text-sm font-bold flex items-center gap-2 ${
-            theme?.isLight ? 'text-zinc-900' : 'text-zinc-100'
-          }`}>
-            <Layers className="w-4 h-4 text-emerald-500" />
-            <span>State Slots</span>
-          </h3>
-          {(initialMode === 'save' || initialMode === 'load') && (
-            <span className={`text-[11px] ${theme?.isLight ? 'text-stone-600' : 'text-zinc-400'}`}>
-              {initialMode === 'save' ? 'Pick a slot to save' : 'Pick a slot to load'}
-            </span>
-          )}
-        </div>
+      {/* Per-Game Save State Slots List (Shared 1-Row Compact Layout) */}
+      <div className="p-3.5 sm:p-4 space-y-2 flex-1 overflow-y-auto modal-scroll">
+        {!isCompactInGame && (
+          <div className="flex items-center justify-between gap-2 pb-0.5">
+            <h3 className={`text-xs font-bold flex items-center gap-1.5 ${
+              theme?.isLight ? 'text-zinc-900' : 'text-zinc-100'
+            }`}>
+              <Layers className={`w-3.5 h-3.5 ${theme?.accentText || 'accent-text'}`} />
+              <span>State Slots</span>
+            </h3>
+          </div>
+        )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-2">
           {gameSlots.map((slotObj) => {
             const customName = slotNames[slotObj.slot];
             const displayName = customName || slotObj.label;
+            const isValidScreenshot = Boolean(slotObj.screenshot && slotObj.screenshot.length > 50);
+            const previewImg = isValidScreenshot
+              ? slotObj.screenshot
+              : (!slotObj.empty ? (targetGame.customCover || targetGame.cover) : null);
             return (
-            <div
-              key={slotObj.slot}
-              className={`rounded-xl border p-2.5 flex flex-col justify-between gap-2 transition ${
-                slotObj.empty
-                  ? theme?.isLight
-                    ? 'bg-stone-200/60 border-stone-300'
-                    : 'bg-zinc-900/40 border-zinc-800/80'
-                  : theme?.isLight
-                    ? 'bg-stone-100 border-emerald-600/40'
-                    : 'bg-zinc-900/90 border-emerald-500/40'
-              }`}
-            >
-              <div className="flex items-center gap-3">
-                {/* Thumbnail Preview */}
-                <div className={`w-20 h-16 rounded-xl border overflow-hidden shrink-0 flex items-center justify-center ${
+              <div
+                key={slotObj.slot}
+                className={`rounded-xl border p-2 flex items-center gap-2.5 transition ${
+                  slotObj.empty
+                    ? theme?.isLight
+                      ? 'bg-stone-200/60 border-stone-300'
+                      : 'bg-zinc-900/40 border-zinc-800/80'
+                    : theme?.isLight
+                      ? 'bg-stone-100 accent-border'
+                      : 'bg-zinc-900/90 accent-border'
+                }`}
+              >
+                {/* Left: Compact Thumbnail */}
+                <div className={`w-14 h-11 rounded-lg border overflow-hidden shrink-0 flex items-center justify-center ${
                   theme?.isLight ? 'bg-stone-300 border-stone-400/50' : 'bg-zinc-950 border-zinc-800'
                 }`}>
-                  {(() => {
-                    const isValidScreenshot = Boolean(slotObj.screenshot && slotObj.screenshot.length > 50);
-                    const previewImg = isValidScreenshot ? slotObj.screenshot : (!slotObj.empty ? (targetGame.customCover || targetGame.cover) : null);
-                    if (previewImg) {
-                      return (
-                        <img
-                          src={previewImg}
-                          alt={`Slot ${slotObj.slot}`}
-                          className="w-full h-full object-cover"
-                        />
-                      );
-                    }
-                    return (
-                      <span className={`text-[10px] font-mono font-bold ${
-                        theme?.isLight ? 'text-stone-500' : 'text-zinc-400'
-                      }`}>EMPTY</span>
-                    );
-                  })()}
+                  {previewImg ? (
+                    <img src={previewImg} alt={`Slot ${slotObj.slot}`} className="w-full h-full object-cover" />
+                  ) : (
+                    <span className={`text-[9px] font-mono font-bold ${
+                      theme?.isLight ? 'text-stone-500' : 'text-zinc-500'
+                    }`}>EMPTY</span>
+                  )}
                 </div>
 
+                {/* Middle: Slot # + Rename + Timestamp/Label */}
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-black text-emerald-500 font-mono shrink-0">
-                      SLOT #{slotObj.slot}
+                  <div className="flex items-center gap-1">
+                    <span className={`text-[11px] font-black font-mono shrink-0 ${theme?.accentText || 'accent-text'}`}>
+                      Slot #{slotObj.slot}
                     </span>
                     <button
                       onClick={() => {
                         setEditingSlot(slotObj.slot);
                         setEditValue(customName || '');
                       }}
-                      className={`p-1 rounded-md transition shrink-0 ${
+                      className={`p-0.5 rounded transition shrink-0 ${
                         theme?.isLight
                           ? 'text-stone-500 hover:text-stone-800 hover:bg-stone-200'
                           : 'text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800'
@@ -622,111 +656,94 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
                       title="Rename slot"
                       aria-label={`Rename slot ${slotObj.slot}`}
                     >
-                      <Pencil className="w-3 h-3" />
+                      <Pencil className="w-2.5 h-2.5" />
                     </button>
                   </div>
                   {editingSlot === slotObj.slot ? (
-                    <div className="flex items-center gap-1 mt-0.5">
-                      <input
-                        type="text"
-                        autoFocus
-                        value={editValue}
-                        onChange={(e) => setEditValue(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === 'Escape') {
-                            e.stopPropagation();
-                            commitRename(slotObj.slot);
-                          }
-                        }}
-                        onBlur={() => commitRename(slotObj.slot)}
-                        placeholder="Slot name"
-                        aria-label={`Name for slot ${slotObj.slot}`}
-                        className={`flex-1 min-w-0 px-2 py-0.5 rounded-md border text-[11px] font-bold outline-none focus:border-emerald-500 ${
-                          theme?.isLight
-                            ? 'bg-white border-stone-300 text-zinc-900'
-                            : 'bg-zinc-950 border-zinc-700 text-zinc-100'
-                        }`}
-                      />
-                    </div>
+                    <input
+                      type="text"
+                      autoFocus
+                      value={editValue}
+                      onChange={(e) => setEditValue(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === 'Escape') {
+                          e.stopPropagation();
+                          commitRename(slotObj.slot);
+                        }
+                      }}
+                      onBlur={() => commitRename(slotObj.slot)}
+                      placeholder="Slot name"
+                      aria-label={`Name for slot ${slotObj.slot}`}
+                      className={`w-full mt-0.5 px-1.5 py-0.5 rounded border text-[11px] font-bold outline-none accent-focus ${
+                        theme?.isLight
+                          ? 'bg-white border-stone-300 text-zinc-900'
+                          : 'bg-zinc-950 border-zinc-700 text-zinc-100'
+                      }`}
+                    />
                   ) : (
-                    <p className={`text-xs font-bold truncate mt-0.5 ${
-                      theme?.isLight ? 'text-zinc-900' : 'text-zinc-100'
+                    <p className={`text-xs font-semibold truncate ${
+                      slotObj.empty
+                        ? theme?.isLight ? 'text-stone-500' : 'text-zinc-500'
+                        : theme?.isLight ? 'text-zinc-900' : 'text-zinc-100'
                     }`}>
                       {displayName}
                     </p>
                   )}
-                  {!slotObj.empty && !customName && (slotObj.score > 0 || slotObj.frame > 0) && (
-                    <p className={`text-[10px] font-mono ${
-                      theme?.isLight ? 'text-stone-500' : 'text-zinc-400'
+                </div>
+
+                {/* Right: Single Contextual Action + Delete */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isCompactInGame && initialMode === 'save' ? (
+                    <button
+                      onClick={() => {
+                        if (slotObj.empty) {
+                          saveStateToGameSlot(targetGame, slotObj.slot);
+                        } else {
+                          setConfirmAction({ type: 'overwrite', slot: slotObj.slot });
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition tactile-btn ${theme?.accentBg || 'accent-bg'}`}
+                    >
+                      {slotObj.empty ? 'Save' : 'Overwrite'}
+                    </button>
+                  ) : !slotObj.empty ? (
+                    <button
+                      onClick={() => {
+                        if (currentView === 'ingame') {
+                          setConfirmAction({ type: 'load', slot: slotObj.slot });
+                        } else {
+                          loadStateFromGameSlot(targetGame, slotObj.slot);
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition tactile-btn flex items-center gap-1 ${theme?.accentBg || 'accent-bg'}`}
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>{currentView === 'home' ? 'Play State' : 'Load'}</span>
+                    </button>
+                  ) : (
+                    <span className={`px-2 py-1 text-[11px] font-medium ${
+                      theme?.isLight ? 'text-stone-400' : 'text-zinc-600'
                     }`}>
-                      Score: {slotObj.score} • Frame: {slotObj.frame}
-                    </p>
+                      Empty
+                    </span>
+                  )}
+
+                  {!slotObj.empty && (
+                    <button
+                      onClick={() => setConfirmDeleteSlot(slotObj.slot)}
+                      className={`p-1.5 rounded-lg tactile-btn transition ${
+                        theme?.isLight
+                          ? 'bg-stone-200 hover:bg-rose-100 text-rose-600 border border-stone-300'
+                          : 'bg-zinc-800 hover:bg-rose-500/30 text-rose-400'
+                      }`}
+                      title="Delete slot"
+                      aria-label="Delete slot"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   )}
                 </div>
               </div>
-
-              {/* Slot Action Buttons */}
-              <div className={`flex items-center gap-1.5 pt-1 border-t ${
-                theme?.isLight ? 'border-stone-300' : 'border-zinc-800/80'
-              }`}>
-                {/* Load & Play Slot */}
-                <button
-                  disabled={slotObj.empty}
-                  onClick={() => {
-                    if (currentView === 'ingame') {
-                      setConfirmAction({ type: 'load', slot: slotObj.slot });
-                    } else {
-                      loadStateFromGameSlot(targetGame, slotObj.slot);
-                    }
-                  }}
-                  className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-bold transition tactile-btn ${
-                    slotObj.empty
-                      ? theme?.isLight
-                        ? 'bg-stone-200 text-stone-400 cursor-not-allowed'
-                        : 'bg-zinc-800/50 text-zinc-600 cursor-not-allowed'
-                      : 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950'
-                  }`}
-                >
-                  <Play className="w-3 h-3 fill-current" />
-                  <span>{currentView === 'home' ? 'Play State' : 'Load'}</span>
-                </button>
-
-                {/* Save Current Frame into Slot (When in-game on this game) */}
-                {currentView === 'ingame' && activeGame?.id === targetGame.id && (
-                  <button
-                    onClick={() => {
-                      if (slotObj.empty) {
-                        saveStateToGameSlot(targetGame, slotObj.slot);
-                      } else {
-                        setConfirmAction({ type: 'overwrite', slot: slotObj.slot });
-                      }
-                    }}
-                    className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 text-[11px] font-bold transition tactile-btn"
-                  >
-                    <Camera className="w-3 h-3" />
-                    <span>{slotObj.empty ? 'Save Here' : 'Overwrite'}</span>
-                  </button>
-                )}
-
-                {/* Clear Slot */}
-                {!slotObj.empty && (
-                  <button
-                    onClick={() => {
-                      setConfirmDeleteSlot(slotObj.slot);
-                    }}
-                    className={`p-1.5 rounded-lg tactile-btn transition ${
-                      theme?.isLight
-                        ? 'bg-stone-200 hover:bg-rose-100 text-rose-600 border border-stone-300'
-                        : 'bg-zinc-800 hover:bg-rose-500/30 text-rose-400'
-                    }`}
-                    title="Delete slot"
-                    aria-label="Delete slot"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
             );
           })}
         </div>

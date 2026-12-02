@@ -20,6 +20,7 @@ body.native-nds-active #root {
   --duration-slow: 240ms;
   --accent: #10b981;
   --accent-hover: #059669;
+  --accent-fg: #09090b;
   --accent-soft-bg: rgba(16, 185, 129, 0.1);
   --accent-soft-text: #10b981;
   --accent-soft-border: rgba(16, 185, 129, 0.25);
@@ -30,6 +31,7 @@ body.native-nds-active #root {
 html.light {
   --accent: #047857;
   --accent-hover: #065f46;
+  --accent-fg: #ffffff;
   --accent-soft-bg: rgba(4, 120, 87, 0.1);
   --accent-soft-text: #047857;
   --accent-soft-border: rgba(4, 120, 87, 0.25);
@@ -139,6 +141,38 @@ html.light :focus-visible {
 .accent-solid {
   background-color: var(--accent);
   border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.accent-text {
+  color: var(--accent);
+}
+
+.accent-bg {
+  background-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.accent-bg:hover {
+  background-color: var(--accent-hover);
+}
+
+.accent-border {
+  border-color: var(--accent-soft-border);
+}
+
+.accent-border-hover:hover {
+  border-color: var(--accent) !important;
+}
+
+.accent-soft {
+  background-color: var(--accent-soft-bg);
+  color: var(--accent);
+  border: 1px solid var(--accent-soft-border);
+}
+
+.accent-range {
+  accent-color: var(--accent);
 }
 
 .accent-dot {
@@ -156,7 +190,7 @@ html.light :focus-visible {
 
 .accent-active:active {
   background-color: var(--accent);
-  color: #09090b;
+  color: var(--accent-fg);
 }
 
 .font-tabular,
@@ -533,6 +567,175 @@ html[data-theme="silver"] .gb-action-dome {
 .gb-rubber-pill[data-pressed="true"],
 .group[data-pressed="true"] .gb-rubber-pill {
   transform: translateY(1.5px) scale(0.95) rotate(-25deg);
+}
+
+/* ── Shared Matte Dark Handheld Hardware Skin ([data-skin]) ── */
+[data-skin][data-amoled="0"] .nds-shell-surface {
+  background: linear-gradient(180deg, #1b1d20 0%, #16181b 55%, #141618 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+[data-skin][data-amoled="1"] .nds-shell-surface {
+  background: #000000;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+[data-skin] .nds-shell-seam {
+  height: 2px;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.85) 0%,
+    rgba(0, 0, 0, 0.85) 50%,
+    rgba(255, 255, 255, 0.06) 50%,
+    rgba(255, 255, 255, 0.06) 100%
+  );
+  pointer-events: none;
+}
+
+[data-skin] .nds-speaker-grille {
+  width: 35px;
+  height: 28px;
+  background-image: radial-gradient(
+    circle,
+    rgba(0, 0, 0, 0.92) 1.5px,
+    rgba(255, 255, 255, 0.07) 2px,
+    transparent 2.4px
+  );
+  background-size: 7px 7px;
+  pointer-events: none;
+}
+
+[data-skin="gba"] .console-speaker-wide {
+  width: 49px;
+  height: 28px;
+  background-image: radial-gradient(
+    circle,
+    rgba(0, 0, 0, 0.92) 1.5px,
+    rgba(255, 255, 255, 0.07) 2px,
+    transparent 2.4px
+  );
+  background-size: 7px 7px;
+  pointer-events: none;
+}
+
+[data-skin="gb"] .gb-speaker-slots {
+  width: 46px;
+  height: 26px;
+  transform: rotate(-28deg);
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.9) 0px,
+    rgba(0, 0, 0, 0.9) 3px,
+    rgba(255, 255, 255, 0.07) 3px,
+    rgba(255, 255, 255, 0.07) 4px,
+    transparent 4px,
+    transparent 8px
+  );
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+[data-skin="nds"] .nds-recessed-bezel {
+  border-radius: 0;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 2px #0d0e10,
+    0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+[data-skin]:not([data-skin="nds"]) .console-recessed-bezel {
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 2px #0d0e10,
+    0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+/* Shared D-Pad: recessed cross well + raised beveled dark-charcoal cross + concave pivot */
+[data-skin] .gb-dpad-base {
+  background: radial-gradient(circle, rgba(13, 14, 16, 0.72) 0%, rgba(13, 14, 16, 0.25) 68%, transparent 74%);
+  filter: drop-shadow(0 4px 7px rgba(0, 0, 0, 0.8)) drop-shadow(0 0 2px #0d0e10);
+}
+
+[data-skin] .gb-dpad-base svg path {
+  fill: #202327;
+  stroke: rgba(255, 255, 255, 0.11);
+  stroke-width: 1;
+}
+
+[data-skin] .gb-pivot-dish {
+  background: radial-gradient(circle at 48% 45%, #0b0c0e 0%, #16181c 62%, #24272c 100%);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.95),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Shared Magenta Action Buttons: circular recessed well + domed magenta caps */
+[data-skin] .nds-abxy-well {
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(12, 13, 15, 0.55) 0%, rgba(12, 13, 15, 0.82) 72%, rgba(0, 0, 0, 0.92) 100%);
+  box-shadow:
+    inset 0 3px 8px rgba(0, 0, 0, 0.88),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+[data-skin] .gb-action-dome {
+  background: radial-gradient(circle at 35% 30%, #c03a84 0%, #992264 46%, #6d1445 84%, #4b0c2e 100%);
+  box-shadow:
+    0 0 0 3px #0c0d0f,
+    inset 0 1px 1px rgba(255, 255, 255, 0.28),
+    inset 0 -2px 4px rgba(0, 0, 0, 0.6),
+    0 4px 6px rgba(0, 0, 0, 0.65);
+}
+
+[data-skin] .gb-action-dome:active,
+[data-skin] .gb-action-dome[data-pressed="true"] {
+  transform: translateY(1px);
+  box-shadow:
+    0 0 0 3px #0c0d0f,
+    inset 0 1px 2px rgba(0, 0, 0, 0.6),
+    0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+/* Shared Shoulder, Select/Start & Transport pill wells */
+[data-skin] .nds-shoulder-well {
+  padding: 2px;
+  border-radius: 0.75rem;
+  background: #0c0d0f;
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.9),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+[data-skin] .nds-shoulder-cap {
+  background: linear-gradient(180deg, #2a2d32 0%, #1c1e22 58%, #15171a 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 2px 4px rgba(0, 0, 0, 0.65);
+}
+
+[data-skin] .nds-shoulder-cap:active,
+[data-skin] .nds-shoulder-cap[data-pressed="true"] {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+[data-skin] .gb-rubber-pill {
+  background: linear-gradient(180deg, #2b2e33 0%, #1c1e22 60%, #141619 100%);
+  box-shadow:
+    0 0 0 2.5px #0c0d0f,
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.75),
+    0 3px 5px rgba(0, 0, 0, 0.65);
+}
+
+[data-skin] .nds-transport-btn {
+  background: linear-gradient(180deg, #26292e 0%, #181a1e 65%, #121417 100%);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 0 0 2px #0c0d0f,
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    0 2px 4px rgba(0, 0, 0, 0.65);
 }
 
 @media (prefers-reduced-motion: reduce) {

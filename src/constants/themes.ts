@@ -1,127 +1,96 @@
 import { Theme } from '../types';
 
+export type AccentColorId = 'emerald' | 'magenta' | 'cyan' | 'amber' | 'violet';
+
+export interface AccentColorOption {
+  id: AccentColorId;
+  name: string;
+  dark: { hex: string; hover: string; fg: string };
+  light: { hex: string; hover: string; fg: string };
+}
+
+export const ACCENT_COLORS: AccentColorOption[] = [
+  {
+    id: 'emerald',
+    name: 'Emerald',
+    dark: { hex: '#10b981', hover: '#059669', fg: '#09090b' },
+    light: { hex: '#047857', hover: '#065f46', fg: '#ffffff' },
+  },
+  {
+    id: 'magenta',
+    name: 'Magenta',
+    dark: { hex: '#ec4899', hover: '#db2777', fg: '#ffffff' },
+    light: { hex: '#be185d', hover: '#9d174d', fg: '#ffffff' },
+  },
+  {
+    id: 'cyan',
+    name: 'Cyan',
+    dark: { hex: '#06b6d4', hover: '#0891b2', fg: '#09090b' },
+    light: { hex: '#0e7490', hover: '#155e75', fg: '#ffffff' },
+  },
+  {
+    id: 'amber',
+    name: 'Amber',
+    dark: { hex: '#f59e0b', hover: '#d97706', fg: '#09090b' },
+    light: { hex: '#b45309', hover: '#92400e', fg: '#ffffff' },
+  },
+  {
+    id: 'violet',
+    name: 'Violet',
+    dark: { hex: '#8b5cf6', hover: '#7c3aed', fg: '#ffffff' },
+    light: { hex: '#6d28d9', hover: '#5b21b6', fg: '#ffffff' },
+  },
+];
+
+export function normalizeThemeId(id: string | null | undefined): 'midnight' | 'trooper' {
+  return id === 'trooper' ? 'trooper' : 'midnight';
+}
+
+export function normalizeAccentId(id: string | null | undefined): AccentColorId {
+  return ACCENT_COLORS.some((c) => c.id === id) ? (id as AccentColorId) : 'emerald';
+}
+
 export const THEMES: Record<string, Theme> = {
   midnight: {
     id: 'midnight',
     name: 'Dark Mode',
-    desc: 'Deep imperial obsidian gloss shell with cyber emerald and crimson phosphor accents',
+    desc: 'Deep obsidian shell with crisp high-contrast surfaces',
     isLight: false,
     appBg: 'bg-[#0a0a0c] text-[#f4f4f6]',
     shellBg: 'bg-[#131316] border-[#222227]',
     deckBg: 'bg-[#0e0e11] border-[#222227]',
     bezelBg: 'bg-black border-[#222227]',
     cardBg: 'bg-[#131316] border-[#222227] hover:border-[#34343d] text-[#f4f4f6]',
-    accentText: 'text-[#10b981]',
-    accentBg: 'bg-[#10b981] hover:bg-[#059669] text-black',
-    accentBorder: 'border-[#10b981]/40',
-    accentSoft: 'bg-[#10b981]/10 text-[#10b981] border-[#10b981]/25',
-    focusRing: 'focus-visible:ring-2 focus-visible:ring-emerald-400',
+    accentText: 'accent-text',
+    accentBg: 'accent-bg',
+    accentBorder: 'accent-border',
+    accentSoft: 'accent-soft',
+    focusRing: 'focus-visible:outline-none',
     dpadBg: 'bg-[#18181c] active:bg-[#27272f] text-[#f4f4f6] border-[#0a0a0c]',
     btnA: 'bg-[#8d1d5c] active:bg-[#a82a72] text-white border-[#5e123d]',
     btnB: 'bg-[#8d1d5c] active:bg-[#a82a72] text-white border-[#5e123d]',
     btnXY: 'bg-[#222227] active:bg-[#34343d] text-[#f4f4f6] border-[#18181c]',
-    hex: '#10b981'
+    hex: '#10b981',
   },
   trooper: {
     id: 'trooper',
     name: 'Light Mode',
-    desc: 'Armor-white Game Boy pebble shell with matte black controls and magenta phosphor accents',
+    desc: 'Warm pebble light shell with crisp matte controls',
     isLight: true,
     appBg: 'bg-[#eae6dd] text-[#121214]',
     shellBg: 'bg-[#dedad0] border-[#cfcac0]',
     deckBg: 'bg-[#e5e1d7] border-[#cfcac0]',
     bezelBg: 'bg-[#706e78] border-[#a8a49c]',
     cardBg: 'bg-[#f3efe8] border-[#d2cdc3] hover:border-[#b8b2a6] text-[#121214]',
-    accentText: 'text-[#047857]',
-    accentBg: 'bg-[#047857] hover:bg-[#065f46] text-white',
-    accentBorder: 'border-[#047857]/40',
-    accentSoft: 'bg-[#047857]/10 text-[#047857] border-[#047857]/25',
-    focusRing: 'focus-visible:ring-2 focus-visible:ring-emerald-600',
+    accentText: 'accent-text',
+    accentBg: 'accent-bg',
+    accentBorder: 'accent-border',
+    accentSoft: 'accent-soft',
+    focusRing: 'focus-visible:outline-none',
     dpadBg: 'bg-[#2d2d30] active:bg-[#404045] text-white border-black',
     btnA: 'bg-[#8d1d5c] active:bg-[#a82a72] text-white border-[#5e123d]',
     btnB: 'bg-[#8d1d5c] active:bg-[#a82a72] text-white border-[#5e123d]',
     btnXY: 'bg-[#48484f] active:bg-[#60606a] text-white border-[#2d2d30]',
-    hex: '#10b981'
+    hex: '#047857',
   },
-  dmg: {
-    id: 'dmg',
-    name: 'DMG Olive Classic',
-    desc: '1989 Dot-Matrix Game Boy warm pebble shell with magenta A/B buttons',
-    appBg: 'bg-[#141412] text-stone-100',
-    shellBg: 'bg-[#22211d] border-stone-800',
-    deckBg: 'bg-[#1a1916]/95 border-stone-800',
-    bezelBg: 'bg-black border-stone-800',
-    cardBg: 'bg-[#22211d]/90 border-stone-800 hover:border-lime-500/60',
-    accentText: 'text-lime-400',
-    accentBg: 'bg-lime-500 hover:bg-lime-400 text-stone-950',
-    accentBorder: 'border-lime-500/40',
-    accentSoft: 'bg-lime-500/10 text-lime-400 border-lime-500/30',
-    focusRing: 'focus-visible:ring-2 focus-visible:ring-lime-400',
-    dpadBg: 'bg-stone-900 active:bg-lime-500 active:text-stone-950 border-stone-700 text-stone-200',
-    btnA: 'bg-rose-600 active:bg-rose-400 text-white border-rose-400/80',
-    btnB: 'bg-rose-700 active:bg-rose-500 text-white border-rose-500/80',
-    btnXY: 'bg-stone-700 active:bg-stone-600 text-stone-200 border-stone-600',
-    hex: '#84cc16'
-  },
-  // taste-skill-ignore: authentic Nintendo Game Boy Color Atomic Purple console theme
-  atomic: {
-    id: 'atomic',
-    name: 'Atomic Purple',
-    desc: 'Translucent-inspired indigo-violet GBC shell with neon teal highlights',
-    appBg: 'bg-[#0a0717] text-slate-100',
-    shellBg: 'bg-[#15102a] border-purple-900/60',
-    deckBg: 'bg-[#100c22]/95 border-purple-900/60',
-    bezelBg: 'bg-black border-purple-950',
-    cardBg: 'bg-[#15102a]/90 border-purple-900/50 hover:border-purple-400/70',
-    accentText: 'text-purple-300',
-    accentBg: 'bg-purple-500 hover:bg-purple-400 text-slate-950',
-    accentBorder: 'border-purple-400/40',
-    accentSoft: 'bg-purple-500/15 text-purple-200 border-purple-400/30',
-    focusRing: 'focus-visible:ring-2 focus-visible:ring-purple-400',
-    dpadBg: 'bg-slate-900 active:bg-purple-400 active:text-slate-950 border-purple-900/80 text-slate-200',
-    btnA: 'bg-teal-400 active:bg-teal-300 text-slate-950 border-teal-200/80',
-    btnB: 'bg-amber-400 active:bg-amber-300 text-slate-950 border-amber-200/80',
-    btnXY: 'bg-purple-950 active:bg-purple-800 text-purple-100 border-purple-800',
-    hex: '#a855f7'
-  },
-  famicom: {
-    id: 'famicom',
-    name: 'Famicom Crimson',
-    desc: 'Deep burgundy & brushed gold anodized Japanese console edition',
-    appBg: 'bg-[#120709] text-amber-50',
-    shellBg: 'bg-[#220d12] border-amber-900/40',
-    deckBg: 'bg-[#19090d]/95 border-amber-900/40',
-    bezelBg: 'bg-black border-amber-950',
-    cardBg: 'bg-[#220d12]/90 border-amber-900/40 hover:border-amber-400/70',
-    accentText: 'text-amber-400',
-    accentBg: 'bg-amber-500 hover:bg-amber-400 text-neutral-950',
-    accentBorder: 'border-amber-500/40',
-    accentSoft: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
-    focusRing: 'focus-visible:ring-2 focus-visible:ring-amber-400',
-    dpadBg: 'bg-neutral-900 active:bg-amber-400 active:text-neutral-950 border-amber-700/50 text-amber-100',
-    btnA: 'bg-amber-400 active:bg-amber-300 text-neutral-950 border-amber-200/80',
-    btnB: 'bg-rose-600 active:bg-rose-400 text-white border-rose-400/80',
-    btnXY: 'bg-rose-950 active:bg-rose-800 text-amber-100 border-amber-700/40',
-    hex: '#f59e0b'
-  },
-  silver: {
-    id: 'silver',
-    name: 'Pocket Silver',
-    desc: 'Brushed gunmetal metallic slate with high-contrast tactical orange',
-    appBg: 'bg-[#0d1015] text-slate-100',
-    shellBg: 'bg-[#181d24] border-slate-700/60',
-    deckBg: 'bg-[#12161c]/95 border-slate-700/60',
-    bezelBg: 'bg-black border-slate-800',
-    cardBg: 'bg-[#181d24]/90 border-slate-700/50 hover:border-orange-400/70',
-    accentText: 'text-orange-400',
-    accentBg: 'bg-orange-500 hover:bg-orange-400 text-slate-950',
-    accentBorder: 'border-orange-500/40',
-    accentSoft: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
-    focusRing: 'focus-visible:ring-2 focus-visible:ring-orange-400',
-    dpadBg: 'bg-slate-900 active:bg-orange-500 active:text-slate-950 border-slate-700 text-slate-200',
-    btnA: 'bg-orange-500 active:bg-orange-300 text-slate-950 border-orange-300/80',
-    btnB: 'bg-sky-500 active:bg-sky-300 text-slate-950 border-sky-300/80',
-    btnXY: 'bg-slate-800 active:bg-slate-700 text-slate-100 border-slate-600',
-    hex: '#f97316'
-  }
 };

@@ -126,7 +126,13 @@ test('DEFAULT_NDS_PAD_LAYOUT centers 2-btn transport, avoids overlaps, and isola
   } = await import('../src/constants/controls.ts');
 
   assert.equal(DEFAULT_NDS_PAD_LAYOUT.transport.x, 0.5);
-  assert.equal(DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.transport.x, 0.5);
+  assert.ok(DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.transport.x < 0.25);
+  assert.ok(DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.transport.y < DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.btnL.y);
+  assert.equal(DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.btnL.y, DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.btnR.y);
+  assert.equal(DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.dpad.y, DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.actions.y);
+  assert.equal(DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.select.y, DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.start.y);
+  assert.ok(DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.dpad.y > DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.btnL.y);
+  assert.ok(DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.select.y > DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT.dpad.y);
   assert.equal(getDefaultPadLayout(false, 'nds'), DEFAULT_NDS_PAD_LAYOUT);
   assert.notEqual(getDefaultPadLayout(false, 'default'), DEFAULT_NDS_PAD_LAYOUT);
 
@@ -181,4 +187,32 @@ test('DEFAULT_NDS_PAD_LAYOUT centers 2-btn transport, avoids overlaps, and isola
   } finally {
     globalThis.localStorage = prevLs;
   }
+});
+
+test('mirrorPadPosition mirrors L<->R and Select<->Start symmetrically with clamping, leaving D-Pad/ABXY unaffected', async () => {
+  const { getMirroredPartner, mirrorPadPosition } = await import('../src/constants/controls.ts');
+
+  assert.equal(getMirroredPartner('btnL'), 'btnR');
+  assert.equal(getMirroredPartner('btnR'), 'btnL');
+  assert.equal(getMirroredPartner('select'), 'start');
+  assert.equal(getMirroredPartner('start'), 'select');
+  assert.equal(getMirroredPartner('dpad'), undefined);
+  assert.equal(getMirroredPartner('actions'), undefined);
+
+  const lr = mirrorPadPosition('btnL', 0.12, 0.4);
+  assert.equal(lr.x, 0.12);
+  assert.equal(lr.y, 0.4);
+  assert.equal(lr.partnerId, 'btnR');
+  assert.equal(lr.partnerX, 0.88);
+  assert.equal(lr.partnerY, 0.4);
+
+  const clamped = mirrorPadPosition('select', 0.75, 0.9);
+  assert.equal(clamped.x, 0.46);
+  assert.equal(clamped.partnerId, 'start');
+  assert.equal(clamped.partnerX, 0.54);
+
+  const dpad = mirrorPadPosition('dpad', 0.2, 0.6);
+  assert.equal(dpad.partnerId, undefined);
+  assert.equal(dpad.x, 0.2);
+  assert.equal(dpad.y, 0.6);
 });

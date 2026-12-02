@@ -103,3 +103,12 @@ test('NDS player uses desmume2015, disables rewind/preserveDrawingBuffer, and by
   assert.ok(!/_fboA/.test(html), 'NDS must bypass Tier 1-3 HD-2D FBOs');
   assert.ok(!/preserveDrawingBuffer=true/.test(html), 'NDS must not force preserveDrawingBuffer=true');
 });
+
+test('coreRatio returns 16/9 for NDS landscape hybrid and 2/3 for portrait, leaving GBA untouched', async () => {
+  const { coreRatio } = await import('../src/constants/cores.ts');
+  assert.equal(coreRatio('nds', true), 16 / 9);
+  assert.equal(coreRatio('nds', false), 2 / 3);
+  assert.equal(coreRatio('mgba', true), 3 / 2);
+  assert.equal(coreRatio('mgba', false), 3 / 2);
+  assert.equal(coreRatio('gambatte', true), 10 / 9);
+});

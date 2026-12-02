@@ -9,7 +9,18 @@ A tactile, offline-first mobile & web Libretro handheld emulator frontend with a
 ## Play Now
 
 - **Play in your browser:** [https://kurixutian.github.io/retro-station/](https://kurixutian.github.io/retro-station/)
-- **Install the Android App (APK):** [Download v1.3.0 from GitHub Releases](https://github.com/kurixutian/retro-station/releases/latest) — install the native app so your ROMs and saves are stored on your device instead of depending on browser local storage.
+- **Install the Android App (APK):** [Download v1.3.2 from GitHub Releases](https://github.com/kurixutian/retro-station/releases/latest) — install the native app so your ROMs and saves are stored on your device instead of depending on browser local storage.
+
+### What's New in v1.3.2
+- **Nintendo DS Hybrid Landscape Mode**: Full-height primary top screen with a top-right touch screen, balanced control decks, and instant portrait-to-landscape rotation.
+- **Matte Hardware Skins**: Tactile dark-charcoal handheld shells, recessed screen bezels, domed action buttons, and console-specific speaker grilles across Nintendo DS, GBA, GBC, GB, and SNES.
+- **Accent Colors & Dark/Light Themes**: Choose between Dark Mode, Light Mode, AMOLED Black Mode, and 5 accent colors (`Emerald`, `Magenta`, `Cyan`, `Amber`, `Violet`).
+- **Large ROM Cloud Sync & Offline Backups**: Sync ROMs up to 600 MB via Google Drive, export/import directly to a device folder on Android APK, or export/import uncompressed `.zip` archives on web/PWA.
+- **UI & Control Polish**: Symmetrical `L`/`R` and `Select`/`Start` layout mirroring, top-pinned portrait screens, compact 1-row save state slots, custom sort menu, and system-filtered in-game shader controls.
+
+### What's New in v1.3.1
+- **Native `.xdelta` ROM Patching**: Added built-in support for `.xdelta` patch files alongside `.bps` and `.ups` (including large Nintendo DS ROM hacks), with automatic base-ROM checksum verification.
+- **Check for Updates**: Added a manual **Check for Updates** button in Settings above Buy Me a Coffee and improved automatic release update notifications.
 
 ### What's New in v1.3.0
 - **Nintendo DS Support (Android & Web)**: Play Nintendo DS games with dual-screen rendering, responsive bottom-screen touch input, and full X/Y/A/B, L/R, D-Pad, Start, and Select controls.
@@ -71,7 +82,7 @@ A tactile, offline-first mobile & web Libretro handheld emulator frontend with a
 - **Private Cloud Vault & Offline Backups**: Synchronize save states, SRAM battery saves (`.sav` / `.srm`), and library metadata directly to your personal Google Drive `appDataFolder`, or export/restore a single offline `.json` backup file anytime.
 - **Flasher-Ready Battery Exports**: Export raw `.sav` (GB Operator / FlashGBX) or `.srm` (RetroArch) battery RAM directly from any cartridge.
 
-## Compatibility Matrix (v1.3.0)
+## Compatibility Matrix (v1.3.2)
 
 | System | Core | Original | Tier 1 Pixel Enhanced | Tier 2 Depth 2.5D | Tier 3 HD-2D Diorama | Battery Saves |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |

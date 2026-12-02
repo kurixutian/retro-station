@@ -125,7 +125,7 @@ const DELETED_GAMES_KEY = 'retro_deleted_games';
 const CAP_STATE_BYTES = 25 * 1024 * 1024; // 25 MB state payload (covers uncompressed 19.2 MB melonDS states)
 const CAP_SRAM_BYTES = 5 * 1024 * 1024;   // 5 MB SRAM/RTC bytes
 const CAP_COVER_BYTES = 1024 * 1024;      // 1 MB cover data URL
-const CAP_ROM_BYTES = 150 * 1024 * 1024;  // 150 MB per ROM binary (covers SNES/Genesis comfortably)
+const CAP_ROM_BYTES = 600 * 1024 * 1024;  // 600 MB per ROM binary (covers 512 MB NDS ROMs)
 const MAX_CONCURRENT_PULLS = 4;
 const ROM_UPLOAD_CHUNK_BYTES = 6 * 1024 * 1024; // resumable-upload chunk size
 

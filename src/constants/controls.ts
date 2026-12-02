@@ -1,4 +1,4 @@
-import type { PadLayout } from '../types';
+import type { PadLayout, PadGroupId } from '../types';
 
 export const EMU_INPUT_MAP: Record<string, number> = {
   actionB: 0, // RetroArch B
@@ -61,11 +61,11 @@ export const CONTROL_BINDINGS: ControlBinding[] = [
 ];
 
 export const DEFAULT_PAD_LAYOUT: PadLayout = {
-  transport: { x: 0.5, y: 0.11, s: 1 },
+  transport: { x: 0.5, y: 0.11, s: 0.85 },
   dpad: { x: 0.22, y: 0.40, s: 1 },
   actions: { x: 0.78, y: 0.38, s: 1 },
   system: { x: 0.5, y: 0.78, s: 1 },
-  screen: { x: 0.5, y: 0.28, s: 1 },
+  screen: { x: 0.5, y: 0.1, s: 1 },
   btnL: { x: 0.15, y: 0.11, s: 1 },
   btnR: { x: 0.85, y: 0.11, s: 1 },
   select: { x: 0.40, y: 0.78, s: 1 },
@@ -80,8 +80,8 @@ export const DEFAULT_LANDSCAPE_PAD_LAYOUT: PadLayout = {
   screen: { x: 0.5, y: 0.5, s: 1 },
   btnL: { x: 0.05, y: 0.12, s: 1 },
   btnR: { x: 0.95, y: 0.12, s: 1 },
-  select: { x: 0.05, y: 0.90, s: 1 },
-  start: { x: 0.95, y: 0.90, s: 1 }
+  select: { x: 0.075, y: 0.83, s: 1 },
+  start: { x: 0.925, y: 0.83, s: 1 }
 };
 
 export const DEFAULT_NDS_PAD_LAYOUT: PadLayout = {
@@ -89,7 +89,7 @@ export const DEFAULT_NDS_PAD_LAYOUT: PadLayout = {
   dpad: { x: 0.22, y: 0.48, s: 0.94 },
   actions: { x: 0.78, y: 0.48, s: 0.94 },
   system: { x: 0.5, y: 0.84, s: 0.92 },
-  screen: { x: 0.5, y: 0.5, s: 1 },
+  screen: { x: 0.5, y: 0.1, s: 1 },
   btnL: { x: 0.14, y: 0.12, s: 0.92 },
   btnR: { x: 0.86, y: 0.12, s: 0.92 },
   select: { x: 0.39, y: 0.84, s: 0.92 },
@@ -97,16 +97,48 @@ export const DEFAULT_NDS_PAD_LAYOUT: PadLayout = {
 };
 
 export const DEFAULT_NDS_LANDSCAPE_PAD_LAYOUT: PadLayout = {
-  transport: { x: 0.5, y: 0.95, s: 0.9 },
-  dpad: { x: 0.11, y: 0.52, s: 0.94 },
-  actions: { x: 0.89, y: 0.52, s: 0.94 },
+  transport: { x: 0.10, y: 0.16, s: 0.80 },
+  dpad: { x: 0.10, y: 0.66, s: 0.92 },
+  actions: { x: 0.90, y: 0.66, s: 0.92 },
   system: { x: 0.5, y: 0.88, s: 0.9 },
   screen: { x: 0.5, y: 0.5, s: 1 },
-  btnL: { x: 0.06, y: 0.14, s: 0.92 },
-  btnR: { x: 0.94, y: 0.14, s: 0.92 },
-  select: { x: 0.07, y: 0.88, s: 0.9 },
-  start: { x: 0.93, y: 0.88, s: 0.9 }
+  btnL: { x: 0.10, y: 0.40, s: 0.88 },
+  btnR: { x: 0.90, y: 0.40, s: 0.88 },
+  select: { x: 0.10, y: 0.90, s: 0.85 },
+  start: { x: 0.90, y: 0.90, s: 0.85 }
 };
+
+export function getMirroredPartner(id: PadGroupId): PadGroupId | undefined {
+  if (id === 'btnL') return 'btnR';
+  if (id === 'btnR') return 'btnL';
+  if (id === 'select') return 'start';
+  if (id === 'start') return 'select';
+  return undefined;
+}
+
+export function mirrorPadPosition(
+  id: PadGroupId,
+  x: number,
+  y: number
+): { x: number; y: number; partnerId?: PadGroupId; partnerX?: number; partnerY?: number } {
+  const partnerId = getMirroredPartner(id);
+  if (!partnerId) {
+    return { x, y };
+  }
+  const clampedY = Math.max(0.04, Math.min(0.96, y));
+  const isLeft = id === 'btnL' || id === 'select';
+  const clampedX = isLeft
+    ? Math.max(0.04, Math.min(0.46, x))
+    : Math.max(0.54, Math.min(0.96, x));
+  const partnerX = Number((1 - clampedX).toFixed(4));
+  return {
+    x: clampedX,
+    y: clampedY,
+    partnerId,
+    partnerX,
+    partnerY: clampedY,
+  };
+}
 
 export function getDefaultPadLayout(isLandscape = false, systemKey?: string): PadLayout {
   if (systemKey === 'nds') {
@@ -203,6 +235,18 @@ export function loadPadLayout(isLandscape = false, slot?: LayoutSlot, systemKey?
       let saved = JSON.parse(localStorage.getItem(slotKey) || 'null');
       if (!saved && currentSlot === 1) {
         saved = JSON.parse(localStorage.getItem(`${p}_pad_layout_landscape`) || 'null');
+      }
+      if (isNds && saved && localStorage.getItem('retro_nds_hybrid_layout_migrated_v3') !== '1') {
+        localStorage.setItem('retro_nds_hybrid_layout_migrated_v3', '1');
+        if (
+          (typeof saved.btnR?.y === 'number' && saved.btnR.y < 0.25) ||
+          (typeof saved.btnL?.y === 'number' && typeof saved.btnR?.y === 'number' && Math.abs(saved.btnL.y - saved.btnR.y) > 0.02) ||
+          (typeof saved.btnL?.x === 'number' && Math.abs(saved.btnL.x - 0.095) < 0.002)
+        ) {
+          localStorage.removeItem(`${p}_pad_layout_landscape_1`);
+          localStorage.removeItem(`${p}_pad_layout_landscape`);
+          return defaultLayout;
+        }
       }
       if (saved) return { ...defaultLayout, ...saved };
       return defaultLayout;

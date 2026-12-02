@@ -9,9 +9,8 @@ async function loadBackupModule() {
     write: false,
     format: 'esm',
     platform: 'browser',
-    external: ['@capacitor/*'],
   });
-  const code = res.outputFiles[0].text;
+  const code = `/* ${Math.random()} */\n` + res.outputFiles[0].text;
   return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 }
 
@@ -170,6 +169,176 @@ test('createBackupFile excludes ROM binaries, compresses large melonds state, an
     const bad = await importBackupFile('{broken');
     assert.equal(bad.ok, false);
     assert.match(bad.error, /Invalid JSON/);
+  } finally {
+    globalThis.localStorage = origLS;
+    globalThis.indexedDB = origIDB;
+  }
+});
+
+test('buildResumableChunkRanges computes 8 MB Content-Range chunks accurately', async () => {
+  const { buildResumableChunkRanges, RESUMABLE_CHUNK_BYTES } = await import('../src/services/cloud/driveApi.ts');
+  assert.equal(RESUMABLE_CHUNK_BYTES, 8 * 1024 * 1024);
+
+  const total = 20 * 1024 * 1024;
+  const ranges = buildResumableChunkRanges(total);
+  assert.equal(ranges.length, 3);
+  assert.equal(ranges[0].contentRange, `bytes 0-${8 * 1024 * 1024 - 1}/${total}`);
+  assert.equal(ranges[1].contentRange, `bytes ${8 * 1024 * 1024}-${16 * 1024 * 1024 - 1}/${total}`);
+  assert.equal(ranges[2].contentRange, `bytes ${16 * 1024 * 1024}-${total - 1}/${total}`);
+});
+
+test('createBackupFile includes GBA/GBC/GB/SNES ROM binaries <= 100 MB while skipping NDS and > 100 MB ROMs', async () => {
+  const { createBackupFile, shouldIncludeRomInManualBackup, MAX_MANUAL_BACKUP_ROM_BYTES } = await loadBackupModule();
+  assert.equal(shouldIncludeRomInManualBackup({ core: 'mgba', shortSystem: 'GBA' }, MAX_MANUAL_BACKUP_ROM_BYTES), true);
+  assert.equal(shouldIncludeRomInManualBackup({ core: 'mgba', shortSystem: 'GBA' }, MAX_MANUAL_BACKUP_ROM_BYTES + 1), false);
+  assert.equal(shouldIncludeRomInManualBackup({ core: 'melonds', shortSystem: 'NDS' }, 1024), false);
+
+  const store = new Map();
+  store.set('nds_1', new Uint8Array([0xde, 0xad]));
+  store.set('gba_1', new Uint8Array([0x01, 0x02, 0x03, 0x04]));
+  store.set('srm:nds_1', new Uint8Array([9, 8]));
+  store.set('library_games', [
+    { id: 'nds_1', title: 'Black 2', core: 'melonds', shortSystem: 'NDS', real: true },
+    { id: 'gba_1', title: 'Emerald', core: 'mgba', shortSystem: 'GBA', real: true },
+  ]);
+
+  const origLS = globalThis.localStorage;
+  const origIDB = globalThis.indexedDB;
+  globalThis.localStorage = {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  };
+  globalThis.indexedDB = {
+    open: () => {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          transaction: () => {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              objectStore: () => ({
+                getAllKeys: () => {
+                  const r = { result: Array.from(store.keys()), onsuccess: null };
+                  queueMicrotask(() => r.onsuccess && r.onsuccess({ target: r }));
+                  return r;
+                },
+                get: (k) => {
+                  const r = { result: store.get(k), onsuccess: null };
+                  queueMicrotask(() => r.onsuccess && r.onsuccess({ target: r }));
+                  return r;
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        req.onsuccess && req.onsuccess({ target: req });
+      });
+      return req;
+    },
+  };
+
+  try {
+    const backup = await createBackupFile();
+    assert.equal('rom:nds_1' in backup.items, false, 'NDS ROM binary must be excluded');
+    assert.ok(backup.items['srm:nds_1'], 'NDS SRAM save must be preserved');
+    assert.ok(backup.items['rom:gba_1'], 'GBA ROM binary must be included');
+  } finally {
+    globalThis.localStorage = origLS;
+    globalThis.indexedDB = origIDB;
+  }
+});
+
+test('buildBackupZipBlob and importBackupArchiveOrJson round-trip uncompressed STORE zip cleanly', async () => {
+  const { buildBackupZipBlob, importBackupArchiveOrJson } = await loadBackupModule();
+  const store = new Map();
+  const ndsRom = new Uint8Array([0x4e, 0x44, 0x53, 0x21]);
+  const srmSave = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]);
+  const stateObj = { slot: 1, gameId: 'nds_zip', emuState: new Uint8Array([0x4d, 0x45, 0x4c, 0x4e]) };
+  store.set('nds_zip', ndsRom);
+  store.set('srm:nds_zip', srmSave);
+  store.set('state:nds_zip:melonds:1', stateObj);
+  store.set('library_games', [{ id: 'nds_zip', title: 'SoulSilver', fileName: 'SoulSilver.nds', core: 'melonds', real: true }]);
+
+  const origLS = globalThis.localStorage;
+  const origIDB = globalThis.indexedDB;
+  const lsMap = new Map([
+    ['retro_games', JSON.stringify([{ id: 'nds_zip', title: 'SoulSilver', fileName: 'SoulSilver.nds', core: 'melonds', real: true }])],
+    ['retro_theme', 'emerald'],
+  ]);
+  globalThis.localStorage = {
+    get length() { return lsMap.size; },
+    key: (i) => Array.from(lsMap.keys())[i] ?? null,
+    getItem: (k) => lsMap.get(k) ?? null,
+    setItem: (k, v) => lsMap.set(k, String(v)),
+    removeItem: (k) => lsMap.delete(k),
+  };
+  globalThis.indexedDB = {
+    open: () => {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          transaction: () => {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              objectStore: () => ({
+                getAllKeys: () => {
+                  const r = { result: Array.from(store.keys()), onsuccess: null };
+                  queueMicrotask(() => r.onsuccess && r.onsuccess({ target: r }));
+                  return r;
+                },
+                get: (k) => {
+                  const r = { result: store.get(k), onsuccess: null };
+                  queueMicrotask(() => r.onsuccess && r.onsuccess({ target: r }));
+                  return r;
+                },
+                put: (val, k) => {
+                  store.set(k, val);
+                  const r = { result: k, onsuccess: null };
+                  queueMicrotask(() => {
+                    r.onsuccess && r.onsuccess({ target: r });
+                    tx.oncomplete && tx.oncomplete();
+                  });
+                  return r;
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        req.onsuccess && req.onsuccess({ target: req });
+      });
+      return req;
+    },
+  };
+
+  try {
+    const { blob, fileName, romCount, saveCount } = await buildBackupZipBlob();
+    assert.match(fileName, /^retro-station-backup-\d{4}-\d{2}-\d{2}\.zip$/);
+    assert.equal(romCount, 1);
+    assert.equal(saveCount, 2);
+
+    const magic = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+    assert.deepEqual(Array.from(magic), [0x50, 0x4b, 0x03, 0x04]);
+
+    // Clear store & settings, then stream-import back from the .zip Blob
+    store.clear();
+    lsMap.clear();
+    const res = await importBackupArchiveOrJson(blob);
+    assert.equal(res.ok, true);
+    assert.equal(res.appliedItems, 3);
+    assert.equal(lsMap.get('retro_theme'), 'emerald');
+
+    const restoredRom = store.get('nds_zip');
+    assert.ok(restoredRom instanceof File);
+    assert.deepEqual(Array.from(new Uint8Array(await restoredRom.arrayBuffer())), [0x4e, 0x44, 0x53, 0x21]);
+    assert.deepEqual(store.get('srm:nds_zip'), srmSave);
+    assert.deepEqual(store.get('state:nds_zip:melonds:1').emuState, new Uint8Array([0x4d, 0x45, 0x4c, 0x4e]));
   } finally {
     globalThis.localStorage = origLS;
     globalThis.indexedDB = origIDB;

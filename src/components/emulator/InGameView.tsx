@@ -36,6 +36,8 @@ import { Game, Theme, PadLayout, PadGroupId, SaveSlot } from '../../types';
 import { coreRatio, getGameDisplayTitle, EJS_CORES, isNdsCore } from '../../constants/cores';
 import {
   getDefaultPadLayout,
+  mirrorPadPosition,
+  getMirroredPartner,
   PAD_LABELS,
   LayoutSlot,
   getLayoutNames,
@@ -61,6 +63,7 @@ import {
   startNativeNds,
   stopNativeNds,
   setNativeNdsViewport,
+  setNativeNdsScreenLayout,
   sendNativeNdsTouch,
   pauseNativeNds,
   resumeNativeNds,
@@ -71,7 +74,9 @@ import {
   stopWasmMelonNds,
   pauseWasmMelonNds,
   resumeWasmMelonNds,
+  setWasmMelonNdsLayout,
   sendWasmMelonNdsTouch,
+  sendWasmMelonNdsBottomTouch,
 } from '../../services/emulator/wasmMelonNds';
 import { haptics } from '../../services/haptics';
 import { PadGroup, SnapGuide } from '../controls/PadGroup';
@@ -264,6 +269,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
         await startNativeNds({
           romPath,
           sramBase64: initialNativeSramBase64,
+          screenLayout: isLandscapeRef.current ? 'hybrid-top' : 'top-bottom',
           ...rect,
         });
         if (cancelled) return;
@@ -310,6 +316,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
           initialSram: initialWasmNdsSram,
           initialState: initialNativeState,
           muted: isMuted,
+          layout: isLandscapeRef.current ? 'hybrid' : 'portrait',
         });
         if (cancelled) return;
         setWasmReady(true);
@@ -354,7 +361,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
       if (saved && typeof saved.x === 'number') return saved.x;
     } catch {}
     if (typeof window !== 'undefined') {
-      return Math.max(76, Math.round(window.innerWidth * 0.22));
+      return Math.max(120, Math.round(window.innerWidth * 0.24));
     }
     return 180;
   });
@@ -643,6 +650,31 @@ export const InGameView: React.FC<InGameViewProps> = ({
   const [isLandscape, setIsLandscape] = React.useState(
     () => typeof window !== 'undefined' && (window.innerWidth > window.innerHeight || window.matchMedia('(orientation: landscape)').matches)
   );
+  const isLandscapeRef = React.useRef(isLandscape);
+  isLandscapeRef.current = isLandscape;
+  const isNdsHybridLandscape = isNds && isLandscape;
+
+  React.useEffect(() => {
+    if (!useNativeNds || !nativeReady) return;
+    setNativeNdsScreenLayout(isLandscape ? 'hybrid-top' : 'top-bottom').catch(() => {});
+    const raf = requestAnimationFrame(() => {
+      const rect = getNdsViewportRect();
+      if (rect) setNativeNdsViewport(rect).catch(() => {});
+    });
+    const timer = window.setTimeout(() => {
+      const rect = getNdsViewportRect();
+      if (rect) setNativeNdsViewport(rect).catch(() => {});
+    }, 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [useNativeNds, nativeReady, isLandscape, getNdsViewportRect]);
+
+  React.useEffect(() => {
+    if (!useWasmMelonNds || !wasmReady) return;
+    setWasmMelonNdsLayout(isLandscape ? 'hybrid' : 'portrait');
+  }, [useWasmMelonNds, wasmReady, isLandscape]);
 
   React.useEffect(() => {
     const mq = window.matchMedia('(orientation: landscape)');
@@ -724,9 +756,16 @@ export const InGameView: React.FC<InGameViewProps> = ({
 
   const movePad = React.useCallback(
     (id: PadGroupId, x: number, y: number) => {
+      const mirrored = mirrorPadPosition(id, x, y);
       setPadLayout((l) => {
-        const curr = l[id] || getDefaultPadLayout(isLandscape, systemKey)[id] || { x: 0.5, y: 0.5, s: 1 };
-        return { ...l, [id]: { ...curr, x, y } };
+        const defaults = getDefaultPadLayout(isLandscape, systemKey);
+        const curr = l[id] || defaults[id] || { x: 0.5, y: 0.5, s: 1 };
+        const next: PadLayout = { ...l, [id]: { ...curr, x: mirrored.x, y: mirrored.y } };
+        if (mirrored.partnerId && mirrored.partnerX !== undefined && mirrored.partnerY !== undefined) {
+          const partnerCurr = l[mirrored.partnerId] || defaults[mirrored.partnerId] || { x: 0.5, y: 0.5, s: 1 };
+          next[mirrored.partnerId] = { ...partnerCurr, x: mirrored.partnerX, y: mirrored.partnerY };
+        }
+        return next;
       });
     },
     [setPadLayout, isLandscape, systemKey]
@@ -734,8 +773,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
 
   const scalePad = React.useCallback(
     (id: PadGroupId, s: number) => {
-      const pairedId: PadGroupId | undefined =
-        id === 'select' ? 'start' : id === 'start' ? 'select' : id === 'btnL' ? 'btnR' : id === 'btnR' ? 'btnL' : undefined;
+      const pairedId = getMirroredPartner(id);
       setPadLayout((l) => {
         const defaults = getDefaultPadLayout(isLandscape, systemKey);
         const curr = l[id] || defaults[id] || { x: 0.5, y: 0.5, s: 1 };
@@ -945,7 +983,9 @@ export const InGameView: React.FC<InGameViewProps> = ({
   const renderActions = () =>
     isNds ? (
       <div
-        className="relative select-none touch-none flex items-center justify-center p-1"
+        className={`relative select-none touch-none flex items-center justify-center p-1.5 ${
+          isNds ? 'nds-abxy-well' : ''
+        }`}
         style={{ contain: 'layout style', transform: 'translateZ(0)' }}
       >
         <div className="grid grid-cols-3 grid-rows-3 gap-0.5 w-[132px] h-[132px] items-center justify-items-center touch-none select-none">
@@ -1042,6 +1082,8 @@ export const InGameView: React.FC<InGameViewProps> = ({
         if (customizing) setSelectedPad('btnL');
       }}
       className={`rounded-xl transition ${
+        hasHardwareSkin ? 'nds-shoulder-well' : ''
+      } ${
         customizing && selectedPad === 'btnL'
           ? 'border-2 accent-ring cursor-pointer'
           : customizing
@@ -1054,7 +1096,9 @@ export const InGameView: React.FC<InGameViewProps> = ({
         tabIndex={0}
         {...safeBindPadButton('btnL')}
         className={`${isLandscape ? 'w-20 h-10' : 'w-16 h-8'} rounded-xl font-mono font-black text-xs shadow-md flex items-center justify-center tactile-btn touch-none select-none accent-active ${
-          shaders.amoled
+          hasHardwareSkin
+            ? 'nds-shoulder-cap text-zinc-200'
+            : shaders.amoled
             ? 'bg-zinc-950 text-zinc-200 border border-white/10'
             : 'bg-zinc-900/90 text-zinc-100 border border-white/15 shadow-inner'
         }`}
@@ -1071,6 +1115,8 @@ export const InGameView: React.FC<InGameViewProps> = ({
         if (customizing) setSelectedPad('btnR');
       }}
       className={`rounded-xl transition ${
+        hasHardwareSkin ? 'nds-shoulder-well' : ''
+      } ${
         customizing && selectedPad === 'btnR'
           ? 'border-2 accent-ring cursor-pointer'
           : customizing
@@ -1083,7 +1129,9 @@ export const InGameView: React.FC<InGameViewProps> = ({
         tabIndex={0}
         {...safeBindPadButton('btnR')}
         className={`${isLandscape ? 'w-20 h-10' : 'w-16 h-8'} rounded-xl font-mono font-black text-xs shadow-md flex items-center justify-center tactile-btn touch-none select-none accent-active ${
-          shaders.amoled
+          hasHardwareSkin
+            ? 'nds-shoulder-cap text-zinc-200'
+            : shaders.amoled
             ? 'bg-zinc-950 text-zinc-200 border border-white/10'
             : 'bg-zinc-900/90 text-zinc-100 border border-white/15 shadow-inner'
         }`}
@@ -1192,12 +1240,14 @@ export const InGameView: React.FC<InGameViewProps> = ({
     <div
       className={`flex items-center justify-center ${
         compact
-          ? isNds
+          ? isNdsHybridLandscape
+            ? 'gap-2.5'
+            : isNds
             ? 'gap-[56px]'
             : 'gap-[72px]'
           : isNds
             ? 'gap-2 w-[156px] grid grid-cols-2'
-            : 'gap-1.5 w-[216px] grid grid-cols-3'
+            : 'gap-1 w-[186px] grid grid-cols-3'
       } select-none touch-none`}
     >
       {/* Pause Toggle */}
@@ -1220,14 +1270,20 @@ export const InGameView: React.FC<InGameViewProps> = ({
             return next;
           });
         }}
-        className={`relative flex items-center justify-center gap-1.5 ${
-          compact ? 'h-[28px] min-w-[92px] px-3.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-2' : 'py-1.5 px-2 min-h-[34px] rounded-lg text-[10px] font-bold'
+        className={`relative flex items-center justify-center gap-1 ${
+          compact
+            ? isNdsHybridLandscape
+              ? 'h-[28px] min-w-[54px] px-2.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-1'
+              : 'h-[28px] min-w-[92px] px-3.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-2'
+            : 'py-1 px-1.5 min-h-[30px] rounded-lg text-[9px] font-bold'
         } border transition-transform duration-75 active:scale-95 touch-none select-none tactile-btn ${
           isPaused
             ? 'bg-amber-500 text-zinc-950 border-amber-300 shadow-lg'
-            : shaders.amoled
-              ? 'bg-black text-zinc-200 border-zinc-800 hover:bg-zinc-900'
-              : 'bg-zinc-950/80 text-zinc-200 border-white/10 hover:bg-zinc-900'
+            : hasHardwareSkin
+              ? 'nds-transport-btn text-zinc-200'
+              : shaders.amoled
+                ? 'bg-black text-zinc-200 border-zinc-800 hover:bg-zinc-900'
+                : 'bg-zinc-950/80 text-zinc-200 border-white/10 hover:bg-zinc-900'
         }`}
         title={isPaused ? 'Resume' : 'Pause'}
       >
@@ -1279,14 +1335,16 @@ export const InGameView: React.FC<InGameViewProps> = ({
             if (!customizing) setIsRewinding(false);
           }}
           onContextMenu={(e) => e.preventDefault()}
-          className={`relative flex items-center justify-center gap-1.5 ${
-            compact ? 'h-[28px] min-w-[92px] px-3.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-2' : 'py-1.5 px-2 min-h-[34px] rounded-lg text-[10px] font-bold'
+          className={`relative flex items-center justify-center gap-1 ${
+            compact ? 'h-[28px] min-w-[92px] px-3.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-2' : 'py-1 px-1.5 min-h-[30px] rounded-lg text-[9px] font-bold'
           } border transition-transform duration-75 active:scale-95 touch-none select-none tactile-btn ${
             isRewinding
               ? 'bg-amber-400 text-zinc-950 border-amber-200 shadow-lg'
-              : shaders.amoled
-                ? 'bg-black text-zinc-200 border-zinc-800 hover:bg-zinc-900'
-                : 'bg-zinc-950/80 text-zinc-200 border-white/10 hover:bg-zinc-900'
+              : hasHardwareSkin
+                ? 'nds-transport-btn text-zinc-200'
+                : shaders.amoled
+                  ? 'bg-black text-zinc-200 border-zinc-800 hover:bg-zinc-900'
+                  : 'bg-zinc-950/80 text-zinc-200 border-white/10 hover:bg-zinc-900'
           }`}
           title="Hold to Rewind"
         >
@@ -1312,14 +1370,20 @@ export const InGameView: React.FC<InGameViewProps> = ({
             return 1;
           });
         }}
-        className={`relative flex items-center justify-center gap-1.5 ${
-          compact ? 'h-[28px] min-w-[92px] px-3.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-2' : 'py-1.5 px-2 min-h-[34px] rounded-lg text-[10px] font-bold'
+        className={`relative flex items-center justify-center gap-1 ${
+          compact
+            ? isNdsHybridLandscape
+              ? 'h-[28px] min-w-[54px] px-2.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-1'
+              : 'h-[28px] min-w-[92px] px-3.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-2'
+            : 'py-1 px-1.5 min-h-[30px] rounded-lg text-[9px] font-bold'
         } border transition-transform duration-75 active:scale-95 touch-none select-none tactile-btn ${
           isFastForward
             ? 'bg-sky-400 text-zinc-950 border-sky-200 shadow-lg'
-            : shaders.amoled
-              ? 'bg-black text-zinc-200 border-zinc-800 hover:bg-zinc-900'
-              : 'bg-zinc-950/80 text-zinc-200 border-white/10 hover:bg-zinc-900'
+            : hasHardwareSkin
+              ? 'nds-transport-btn text-zinc-200'
+              : shaders.amoled
+                ? 'bg-black text-zinc-200 border-zinc-800 hover:bg-zinc-900'
+                : 'bg-zinc-950/80 text-zinc-200 border-white/10 hover:bg-zinc-900'
         }`}
         title={isFastForward ? `Fast Forward (${ffSpeed}x)` : 'Fast Forward'}
       >
@@ -1343,6 +1407,9 @@ export const InGameView: React.FC<InGameViewProps> = ({
   const isGba = activeGame.core === 'mgba' || activeGame.shortSystem === 'GBA';
   const isGbc = activeGame.shortSystem === 'GBC';
   const isGb = activeGame.shortSystem === 'GB' || (activeGame.core === 'gambatte' && !isGbc);
+  const isSnes = activeGame.core === 'snes9x' || activeGame.shortSystem === 'SNES' || activeGame.shortSystem === 'SFC';
+  const skinKey = isNds ? 'nds' : isGba ? 'gba' : isGbc ? 'gbc' : isGb ? 'gb' : isSnes ? 'snes' : undefined;
+  const hasHardwareSkin = Boolean(skinKey);
   const screenRatio = coreRatio(activeGame.core, isLandscape);
 
   const handleNdsPointer = React.useCallback(
@@ -1370,6 +1437,31 @@ export const InGameView: React.FC<InGameViewProps> = ({
     [customizing, useNativeNds, useWasmMelonNds]
   );
 
+  const handleNdsHybridBottomPointer = React.useCallback(
+    (e: React.PointerEvent<HTMLElement>, phase: 'down' | 'move' | 'up') => {
+      if (customizing) return;
+      if (phase === 'move' && !ndsTouchActiveRef.current) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const u = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const v = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      if (phase === 'down') {
+        ndsTouchActiveRef.current = true;
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+      } else if (phase === 'up') {
+        ndsTouchActiveRef.current = false;
+        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
+      }
+      const pressed = phase !== 'up';
+      if (useNativeNds) {
+        sendNativeNdsTouch(0.75 + u * 0.25, v / 3, pressed).catch(() => {});
+      } else if (useWasmMelonNds) {
+        sendWasmMelonNdsBottomTouch(u, v, pressed);
+      }
+    },
+    [customizing, useNativeNds, useWasmMelonNds]
+  );
+
   const renderGameScreen = () => {
     const gameFilter = getComputedGameFilter(shaders, activeGame?.id);
 
@@ -1379,11 +1471,13 @@ export const InGameView: React.FC<InGameViewProps> = ({
           <>
             <div
               ref={nativeViewportRef}
-              className="w-full h-full bg-transparent touch-none select-none"
-              onPointerDown={(e) => handleNdsPointer(e, 'down')}
-              onPointerMove={(e) => handleNdsPointer(e, 'move')}
-              onPointerUp={(e) => handleNdsPointer(e, 'up')}
-              onPointerCancel={(e) => handleNdsPointer(e, 'up')}
+              className={`w-full h-full bg-transparent touch-none select-none ${
+                isNdsHybridLandscape ? 'pointer-events-none' : ''
+              }`}
+              onPointerDown={isNdsHybridLandscape ? undefined : (e) => handleNdsPointer(e, 'down')}
+              onPointerMove={isNdsHybridLandscape ? undefined : (e) => handleNdsPointer(e, 'move')}
+              onPointerUp={isNdsHybridLandscape ? undefined : (e) => handleNdsPointer(e, 'up')}
+              onPointerCancel={isNdsHybridLandscape ? undefined : (e) => handleNdsPointer(e, 'up')}
             />
             {(!romUrl || !nativeReady) && (
               <CartridgeInstallOverlay
@@ -1398,15 +1492,17 @@ export const InGameView: React.FC<InGameViewProps> = ({
           <>
             <canvas
               ref={wasmCanvasRef}
-              className="w-full h-full block bg-black touch-none select-none"
+              className={`w-full h-full block bg-black touch-none select-none ${
+                isNdsHybridLandscape ? 'pointer-events-none' : ''
+              }`}
               style={{
                 imageRendering: 'pixelated',
                 filter: gameFilter && gameFilter !== 'none' ? gameFilter : undefined,
               }}
-              onPointerDown={(e) => handleNdsPointer(e, 'down')}
-              onPointerMove={(e) => handleNdsPointer(e, 'move')}
-              onPointerUp={(e) => handleNdsPointer(e, 'up')}
-              onPointerCancel={(e) => handleNdsPointer(e, 'up')}
+              onPointerDown={isNdsHybridLandscape ? undefined : (e) => handleNdsPointer(e, 'down')}
+              onPointerMove={isNdsHybridLandscape ? undefined : (e) => handleNdsPointer(e, 'move')}
+              onPointerUp={isNdsHybridLandscape ? undefined : (e) => handleNdsPointer(e, 'up')}
+              onPointerCancel={isNdsHybridLandscape ? undefined : (e) => handleNdsPointer(e, 'up')}
             />
             {(!romUrl || !wasmReady) && (
               <CartridgeInstallOverlay
@@ -1553,7 +1649,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
 
   const transportScale = (padLayout.transport?.s ?? 1) * padFitScale;
   const screenScale = padLayout.screen?.s ?? 1;
-  const screenY = padLayout.screen?.y ?? 0.5;
+  const screenY = padLayout.screen?.y ?? 0.1;
 
   React.useEffect(() => {
     if (!useNativeNds || !nativeReady) return;
@@ -1704,139 +1800,99 @@ export const InGameView: React.FC<InGameViewProps> = ({
           )}
         </div>
 
-        {/* Resizing slider */}
-        <div className="space-y-1 pt-0.5">
-          <div className="flex items-center justify-between text-[11px] font-bold text-zinc-300">
-            <span>{isScreen ? 'Screen Scale' : 'Button Scale'}</span>
-            <span className="text-[10px] font-mono text-emerald-400">
-              {Math.round(currentScale * 100)}%
-            </span>
+        {/* Grouped Sliders: Scale, Vertical Position, Opacity */}
+        <div className="space-y-2.5 pt-0.5">
+          {/* Resizing slider */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-bold text-zinc-300">
+              <span>{isScreen ? 'Screen Scale' : 'Button Scale'}</span>
+              <span className={`text-[10px] font-mono ${theme.accentText}`}>
+                {Math.round(currentScale * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={isTransport ? '0.35' : isScreen ? '0.6' : '0.5'}
+              max={isTransport ? '1.5' : isScreen ? '1.5' : '1.8'}
+              step="0.05"
+              value={currentScale}
+              onChange={(e) => scalePad(activeKey, parseFloat(e.target.value))}
+              className="w-full accent-range cursor-pointer"
+              aria-label={isScreen ? 'Screen scale' : 'Button scale'}
+            />
           </div>
-          <input
-            type="range"
-            min={isTransport ? '0.35' : isScreen ? '0.6' : '0.5'}
-            max={isTransport ? '1.5' : isScreen ? '1.5' : '1.8'}
-            step="0.05"
-            value={currentScale}
-            onChange={(e) => scalePad(activeKey, parseFloat(e.target.value))}
-            className="w-full accent-emerald-500 cursor-pointer"
-            aria-label={isScreen ? 'Screen scale' : 'Button scale'}
-          />
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              onClick={() => {
-                if (padSnapshotRef.current) {
-                  setPadLayoutPortrait(padSnapshotRef.current.portrait);
-                  setPadLayoutLandscape(padSnapshotRef.current.landscape);
-                  padSnapshotRef.current = null;
-                }
-                setCustomizing(false);
-                setCustomizerPos(null);
-                showToast('Changes discarded');
-              }}
-              className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 text-xs font-semibold transition active:scale-95"
-              title="Discard changes and revert layout"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={() => {
-                if (isLandscape) {
-                  setPadLayoutLandscape(getDefaultPadLayout(true, systemKey));
-                } else {
-                  setPadLayoutPortrait(getDefaultPadLayout(false, systemKey));
-                }
-                showToast(`Reset Layout ${activeSlot} to default`);
-              }}
-              className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold transition active:scale-95"
-              title="Reset layout to default"
-            >
-              Reset
-            </button>
-            <button
-              onClick={() => {
-                padSnapshotRef.current = null;
-                setCustomizing(false);
-                setCustomizerPos(null);
-                showToast('Controls saved');
-              }}
-              className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-black transition active:scale-95"
-            >
-              Done
-            </button>
-          </div>
-        </div>
 
-        {/* Screen Vertical Slide Position Slider (Centered X, Only Moves Y Up/Down) */}
-        {isScreen && !isLandscape && (
+          {/* Screen Vertical Slide Position Slider (Centered X, Only Moves Y Up/Down) */}
+          {isScreen && !isLandscape && (
+            <div className="space-y-1 pt-1.5 border-t border-zinc-800/80">
+              <div className="flex items-center justify-between text-[11px] font-bold text-zinc-300">
+                <span className="flex items-center gap-1.5">
+                  <span>Vertical Position</span>
+                  <span className={`text-[9px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 ${theme.accentText}`}>Centered X</span>
+                </span>
+                <span className={`text-[10px] font-mono ${theme.accentText}`}>
+                  {screenY === 0.5 ? 'Center (0%)' : `${Math.round((screenY - 0.5) * 200)}%`}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[9px] font-mono text-zinc-500">Up</span>
+                <input
+                  type="range"
+                  min="0.1"
+                  max="0.9"
+                  step="0.02"
+                  value={screenY}
+                  onChange={(e) => {
+                    const val = parseFloat(e.target.value);
+                    const snapped = Math.abs(val - 0.5) < 0.03 ? 0.5 : val;
+                    if (snapped === 0.5 && screenY !== 0.5) {
+                      haptics.selection();
+                    }
+                    movePad('screen', 0.5, snapped);
+                  }}
+                  className="flex-1 accent-range cursor-pointer"
+                />
+                <span className="text-[9px] font-mono text-zinc-500">Down</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    movePad('screen', 0.5, 0.5);
+                    haptics.selection();
+                  }}
+                  className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[10px] font-bold transition active:scale-95"
+                  title="Reset to center"
+                >
+                  Center
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Touch Controls Opacity / Transparency Slider */}
           <div className="space-y-1 pt-1.5 border-t border-zinc-800/80">
             <div className="flex items-center justify-between text-[11px] font-bold text-zinc-300">
-              <span className="flex items-center gap-1.5">
-                <span>Vertical Position</span>
-                <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-emerald-400">Centered X</span>
-              </span>
-              <span className="text-[10px] font-mono text-emerald-400">
-                {screenY === 0.5 ? 'Center (0%)' : `${Math.round((screenY - 0.5) * 200)}%`}
+              <span>Button Opacity</span>
+              <span className={`text-[10px] font-mono ${theme.accentText}`}>
+                {Math.round(padOpacity * 100)}%
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-[9px] font-mono text-zinc-500">Up</span>
               <input
                 type="range"
-                min="0.1"
-                max="0.9"
-                step="0.02"
-                value={screenY}
-                onChange={(e) => {
-                  const val = parseFloat(e.target.value);
-                  const snapped = Math.abs(val - 0.5) < 0.03 ? 0.5 : val;
-                  if (snapped === 0.5 && screenY !== 0.5) {
-                    haptics.selection();
-                  }
-                  movePad('screen', 0.5, snapped);
-                }}
-                className="flex-1 accent-emerald-500 cursor-pointer"
+                min="0.15"
+                max="1"
+                step="0.05"
+                value={padOpacity}
+                onChange={(e) => setPadOpacity(parseFloat(e.target.value))}
+                className="flex-1 accent-range cursor-pointer"
+                aria-label="Touch controls opacity"
               />
-              <span className="text-[9px] font-mono text-zinc-500">Down</span>
-              <button
-                type="button"
-                onClick={() => {
-                  movePad('screen', 0.5, 0.5);
-                  haptics.selection();
-                }}
-                className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[10px] font-bold transition active:scale-95"
-                title="Reset to center"
-              >
-                Center
-              </button>
             </div>
-          </div>
-        )}
-
-        {/* Touch Controls Opacity / Transparency Slider */}
-        <div className="space-y-1 pt-1.5 border-t border-zinc-800/80">
-          <div className="flex items-center justify-between text-[11px] font-bold text-zinc-300">
-            <span>Button Opacity</span>
-            <span className="text-[10px] font-mono text-emerald-400">
-              {Math.round(padOpacity * 100)}%
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <input
-              type="range"
-              min="0.15"
-              max="1"
-              step="0.05"
-              value={padOpacity}
-              onChange={(e) => setPadOpacity(parseFloat(e.target.value))}
-              className="flex-1 accent-emerald-500 cursor-pointer"
-              aria-label="Touch controls opacity"
-            />
           </div>
         </div>
 
         {/* Pad Selection Pills (both portrait and landscape) */}
-        <div className="flex flex-wrap gap-1 pt-1 border-t border-zinc-800/80">
+        <div className="flex flex-wrap gap-1 pt-1.5 border-t border-zinc-800/80">
           {(['dpad', 'actions', 'btnL', 'btnR', 'select', 'start', 'transport', 'screen'] as PadGroupId[]).map((key) => (
             <button
               key={key}
@@ -1881,6 +1937,51 @@ export const InGameView: React.FC<InGameViewProps> = ({
             Drag the {PAD_LABELS[selectedPad]} on screen to move it
           </div>
         )}
+
+        {/* Bottom Action Row: Cancel / Reset / Done */}
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800/80">
+          <button
+            onClick={() => {
+              if (padSnapshotRef.current) {
+                setPadLayoutPortrait(padSnapshotRef.current.portrait);
+                setPadLayoutLandscape(padSnapshotRef.current.landscape);
+                padSnapshotRef.current = null;
+              }
+              setCustomizing(false);
+              setCustomizerPos(null);
+              showToast('Changes discarded');
+            }}
+            className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 text-xs font-semibold transition active:scale-95"
+            title="Discard changes and revert layout"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={() => {
+              if (isLandscape) {
+                setPadLayoutLandscape(getDefaultPadLayout(true, systemKey));
+              } else {
+                setPadLayoutPortrait(getDefaultPadLayout(false, systemKey));
+              }
+              showToast(`Reset Layout ${activeSlot} to default`);
+            }}
+            className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold transition active:scale-95"
+            title="Reset layout to default"
+          >
+            Reset
+          </button>
+          <button
+            onClick={() => {
+              padSnapshotRef.current = null;
+              setCustomizing(false);
+              setCustomizerPos(null);
+              showToast('Controls saved');
+            }}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition active:scale-95 ${theme.accentBg}`}
+          >
+            Done
+          </button>
+        </div>
       </div>
     );
   };
@@ -1902,14 +2003,18 @@ export const InGameView: React.FC<InGameViewProps> = ({
     >
       {/* Handheld Shell — portrait: flex-col, landscape: flex-row (game + controls side by side) */}
       <div
+        data-skin={skinKey}
+        data-amoled={shaders.amoled ? '1' : '0'}
         className={`relative w-full h-full ${isLandscape ? '' : 'max-w-[560px]'} mx-auto flex ${
           isLandscape ? 'flex-row' : 'flex-col'
         } overflow-hidden ${
           useNativeNds
             ? 'bg-transparent border-zinc-900'
-            : shaders.amoled
-              ? 'bg-black border-zinc-900'
-              : theme.shellBg
+            : hasHardwareSkin
+              ? 'nds-shell-surface border-zinc-900'
+              : shaders.amoled
+                ? 'bg-black border-zinc-900'
+                : theme.shellBg
         } ${isLandscape ? '' : 'safe-bottom'}`}
       >
         {/* Draggable Icon-Only Menu Trigger (Portrait: free X/Y; Landscape/Fullscreen: slides horizontally along bottom edge) */}
@@ -2367,29 +2472,55 @@ export const InGameView: React.FC<InGameViewProps> = ({
         {/* 2. GAME VIEWPORT CONTAINER (Stable DOM element across orientations) */}
         <div
           key="game-screen-area"
-          className={`${isLandscape ? 'flex-1 min-w-0 h-full' : 'flex-none w-full'} ${
-            shaders.edgeToEdge ? 'p-0' : 'p-2'
+          className={`${
+            isNdsHybridLandscape
+              ? 'flex-none h-full'
+              : isLandscape
+              ? 'flex-1 min-w-0 h-full'
+              : 'flex-none w-full'
+          } ${
+            shaders.edgeToEdge || isNdsHybridLandscape || !isLandscape ? 'p-0' : 'p-2'
           } flex flex-col items-center justify-center relative ${
             useNativeNds
               ? 'bg-transparent'
-              : shaders.edgeToEdge || shaders.amoled || isNds
-                ? 'bg-black'
-                : theme.bezelBg
+              : !isLandscape && hasHardwareSkin
+                ? 'nds-shell-surface'
+                : shaders.edgeToEdge || shaders.amoled || isNds
+                  ? 'bg-black'
+                  : theme.bezelBg
           }`}
           style={{
             order: 0,
             paddingTop: isLandscape
-              ? (shaders.edgeToEdge ? '0px' : '6px')
-              : shaders.edgeToEdge
-              ? `max(0px, max(env(safe-area-inset-top, 0px), calc(env(safe-area-inset-top, 0px) + ${(screenY - 0.5) * 35}vh)))`
-              : `max(0px, max(env(safe-area-inset-top, 0px), calc(24px + ${(screenY - 0.5) * 35}vh)))`,
-            paddingBottom: shaders.edgeToEdge
+              ? (shaders.edgeToEdge || isNdsHybridLandscape ? '0px' : '6px')
+              : '0px',
+            paddingBottom: shaders.edgeToEdge || isNdsHybridLandscape
               ? (isLandscape ? '0px' : undefined)
               : (isLandscape ? '6px' : undefined),
           }}
         >
-          {/* Portrait Screen + Lens Assembly (Centered horizontally, vertical position driven by flow paddingTop) */}
-          <div className="w-full flex flex-col items-center justify-center">
+          {/* Portrait Vertical Slide Spacer: reveals matte hardware skin above screen bezel with zero dead zone */}
+          {!isLandscape && (
+            <div
+              className={`w-full shrink-0 pointer-events-none ${
+                hasHardwareSkin ? 'nds-shell-surface' : shaders.amoled ? 'bg-black' : theme.bezelBg
+              }`}
+              style={{
+                height: shaders.edgeToEdge
+                  ? `calc(env(safe-area-inset-top, 0px) + ${((screenY - 0.1) / 0.8) * 28}vh)`
+                  : `calc(max(env(safe-area-inset-top, 0px), 8px) + ${((screenY - 0.1) / 0.8) * 28}vh)`,
+              }}
+            />
+          )}
+
+          {/* Tight Black Bezel Housing (Screen + Console Badge move together as one unit) */}
+          <div
+            className={`w-full flex flex-col items-center justify-center ${
+              !isLandscape && !shaders.edgeToEdge
+                ? `${useNativeNds ? 'bg-transparent' : 'bg-black'} px-2 pt-2 pb-1`
+                : ''
+            }`}
+          >
             <div
               onClick={() => {
                 if (customizing) {
@@ -2403,10 +2534,12 @@ export const InGameView: React.FC<InGameViewProps> = ({
                   ? 'border-2 accent-ring cursor-pointer'
                   : customizing
                   ? 'border-2 border-white/30 cursor-pointer'
-                  : shaders.edgeToEdge
+                  : shaders.edgeToEdge || isNdsHybridLandscape
                   ? 'border-0 shadow-none'
-                  : isGba || isNds
-                  ? 'border-2 border-zinc-800 shadow-2xl ring-1 ring-white/5'
+                  : isNds
+                  ? 'nds-recessed-bezel border-2 border-zinc-800/95'
+                  : hasHardwareSkin
+                  ? 'console-recessed-bezel border-2 border-zinc-800/95'
                   : shaders.amoled
                   ? 'border-2 border-zinc-900 shadow-none'
                   : 'border-2 border-zinc-800 shadow-inner'
@@ -2421,19 +2554,27 @@ export const InGameView: React.FC<InGameViewProps> = ({
               }`}
               style={{
                 aspectRatio: String(screenRatio),
-                maxWidth: isLandscape
+                maxWidth: isNdsHybridLandscape
+                  ? `min(calc(100vw - 120px), calc(100lvh * ${screenRatio} * ${screenScale}))`
+                  : isLandscape
                   ? '100%'
                   : `min(100%, calc(48lvh * ${screenRatio} * ${screenScale}))`,
-                maxHeight: isLandscape
+                maxHeight: isNdsHybridLandscape
+                  ? `calc(100lvh * ${screenScale})`
+                  : isLandscape
                   ? `calc((100lvh - ${Math.round(22 * transportScale + 10)}px) * ${screenScale})`
                   : `calc(48lvh * ${screenScale})`,
-                width: isLandscape
+                width: isNdsHybridLandscape
+                  ? `min(calc(100vw - 120px), calc(100lvh * ${screenRatio} * ${screenScale}))`
+                  : isLandscape
                   ? `min(100%, calc((100lvh - ${Math.round(22 * transportScale + 10)}px) * ${screenRatio} * ${screenScale}))`
                   : shaders.edgeToEdge
                   ? `calc(100% * ${screenScale})`
                   : `min(100%, calc(48lvh * ${screenRatio} * ${screenScale}))`,
                 height: 'auto',
-                boxShadow: !shaders.edgeToEdge && !shaders.amoled && (isNds || shaders.rgbBloom)
+                boxShadow: isNdsHybridLandscape
+                  ? 'none'
+                  : !shaders.edgeToEdge && !shaders.amoled && (isNds || shaders.rgbBloom)
                   ? `0 0 24px ${theme.hex}2b`
                   : 'none',
                 filter: 'none',
@@ -2442,6 +2583,54 @@ export const InGameView: React.FC<InGameViewProps> = ({
               }}
             >
               {renderGameScreen()}
+
+              {/* NDS Portrait: subtle horizontal black hinge/bezel divider between top and bottom DS screens */}
+              {isNds && !isLandscape && (
+                <div
+                  className="absolute inset-x-0 top-1/2 -translate-y-1/2 pointer-events-none z-10"
+                  style={{
+                    height: '3px',
+                    backgroundColor: '#000000',
+                    boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.08), inset 0 -1px 0 rgba(255,255,255,0.05), 0 1px 2px rgba(0,0,0,0.85)',
+                  }}
+                  aria-hidden="true"
+                />
+              )}
+
+              {/* NDS Hybrid Landscape: Big primary screen bezel + small top-right touch screen + dark shell mask */}
+              {isNdsHybridLandscape && (
+                <>
+                  {/* Big 4:3 Top Screen sharp recessed bezel + emerald glow */}
+                  <div
+                    className="absolute top-0 left-0 h-full pointer-events-none z-10 nds-recessed-bezel border-2 border-zinc-800/95"
+                    style={{
+                      width: '75%',
+                      boxShadow: !shaders.edgeToEdge && !shaders.amoled
+                        ? `inset 0 2px 6px rgba(0,0,0,0.9), inset 0 0 0 2px #0d0e10, 0 0 24px ${theme.hex}2b`
+                        : undefined,
+                    }}
+                  />
+                  {/* Small Top-Right Bottom DS Screen crisp recessed bezel + strict touch hit-target */}
+                  <div
+                    className="absolute top-0 pointer-events-auto touch-none select-none z-20 nds-recessed-bezel border-2 border-zinc-800/95"
+                    style={{ left: '75%', width: '25%', height: '33.3333%' }}
+                    onPointerDown={(e) => handleNdsHybridBottomPointer(e, 'down')}
+                    onPointerMove={(e) => handleNdsHybridBottomPointer(e, 'move')}
+                    onPointerUp={(e) => handleNdsHybridBottomPointer(e, 'up')}
+                    onPointerCancel={(e) => handleNdsHybridBottomPointer(e, 'up')}
+                  />
+                  {/* Matte Dark Tactile Shell mask covering unused bottom-right 25% x 66.7% + speaker grille */}
+                  <div
+                    className="absolute right-0 bottom-0 pointer-events-none z-10 overflow-hidden nds-shell-surface"
+                    style={{ left: '75%', top: '33.3333%' }}
+                  >
+                    {/* Recessed horizontal shell seam */}
+                    <div className="w-full nds-shell-seam" />
+                    {/* 4x5 dot-matrix speaker grille in bottom-right corner */}
+                    <div className="absolute bottom-2.5 right-3 nds-speaker-grille" aria-hidden="true" />
+                  </div>
+                </>
+              )}
 
               {/* Top-Right On-Screen Fast-Forward Indicator */}
               {isFastForward && (
@@ -2572,13 +2761,21 @@ export const InGameView: React.FC<InGameViewProps> = ({
                       DOT MATRIX WITH STEREO SOUND
                     </span>
                   </div>
+                ) : isSnes ? (
+                  <div className="flex items-center gap-2 opacity-90 tracking-widest text-[11px] font-display">
+                    <span
+                      className="w-1.5 h-1.5 rounded-full accent-dot hardware-led"
+                      style={{ color: theme.hex }}
+                    />
+                    <span className="font-bold text-zinc-300">SUPER NINTENDO</span>
+                  </div>
                 ) : null}
               </div>
             )}
           </div>
 
           {/* Compact Transport Bar in Landscape: Positioned cleanly BELOW screen so it never obscures game content */}
-          {isLandscape && (
+          {isLandscape && !isNdsHybridLandscape && (
             <div
               className="relative z-30 flex items-center justify-center pointer-events-auto shrink-0 select-none"
               style={{
@@ -2749,6 +2946,25 @@ export const InGameView: React.FC<InGameViewProps> = ({
                 {renderStart()}
               </div>
             </PadGroup>
+
+            {/* Movable 2-Btn Transport (Top-Left above L in NDS Hybrid Landscape) */}
+            {isNdsHybridLandscape && (
+              <PadGroup
+                id="transport"
+                layout={scaledPadLayout}
+                customizing={customizing}
+                selected={customizing && selectedPad === 'transport'}
+                onSelect={setSelectedPad}
+                onMove={movePad}
+                onSnapGuide={setActiveSnapGuide}
+                deckRef={landscapeDeckRef}
+                opacity={padOpacity}
+              >
+                <div className="pointer-events-auto">
+                  {renderTransport(true)}
+                </div>
+              </PadGroup>
+            )}
           </div>
         )}
 
@@ -2757,8 +2973,16 @@ export const InGameView: React.FC<InGameViewProps> = ({
           <>
             {/* Left Flank (order: -1 -> placed visually on the LEFT) */}
             <div
-              className={`flex-none ${isGba ? 'w-[96px] sm:w-[110px] md:w-[124px]' : 'w-[112px] sm:w-[130px] md:w-[150px]'} h-full select-none touch-none z-10 pointer-events-none relative overflow-hidden ${
-                shaders.amoled ? 'bg-black border-r border-zinc-900' : `${theme.deckBg} border-r border-white/5`
+              className={`${
+                isNdsHybridLandscape
+                  ? 'flex-1 min-w-[120px] nds-shell-surface'
+                  : `flex-none ${isGba ? 'w-[96px] sm:w-[110px] md:w-[124px]' : 'w-[112px] sm:w-[130px] md:w-[150px]'} ${hasHardwareSkin ? 'nds-shell-surface' : ''}`
+              } h-full select-none touch-none z-10 pointer-events-none relative overflow-hidden ${
+                hasHardwareSkin
+                  ? 'border-r border-black/60'
+                  : shaders.amoled
+                  ? 'bg-black border-r border-zinc-900'
+                  : `${theme.deckBg} border-r border-white/5`
               }`}
               style={{
                 order: -1,
@@ -2767,23 +2991,41 @@ export const InGameView: React.FC<InGameViewProps> = ({
                 userSelect: 'none',
               }}
             >
+              {hasHardwareSkin && (
+                <div
+                  className="absolute left-0 right-0 nds-shell-seam"
+                  style={{ top: isNdsHybridLandscape ? '33.3333%' : '26%' }}
+                />
+              )}
               {!shaders.amoled && <div className="absolute inset-y-8 left-1.5 w-2 rounded-full cartridge-grip opacity-25" />}
             </div>
 
-            {/* Right Flank (order: 1 -> placed visually on the RIGHT) */}
-            <div
-              className={`flex-none ${isGba ? 'w-[96px] sm:w-[110px] md:w-[124px]' : 'w-[112px] sm:w-[130px] md:w-[150px]'} h-full select-none touch-none z-10 pointer-events-none relative overflow-hidden ${
-                shaders.amoled ? 'bg-black border-l border-zinc-900' : `${theme.deckBg} border-l border-white/5`
-              }`}
-              style={{
-                order: 1,
-                touchAction: 'none',
-                WebkitTouchCallout: 'none',
-                userSelect: 'none',
-              }}
-            >
-              {!shaders.amoled && <div className="absolute inset-y-8 right-1.5 w-2 rounded-full cartridge-grip opacity-25" />}
-            </div>
+            {/* Right Flank (order: 1 -> omitted in NDS hybrid landscape so small screen sits flush right) */}
+            {!isNdsHybridLandscape && (
+              <div
+                className={`flex-none ${isGba ? 'w-[96px] sm:w-[110px] md:w-[124px]' : 'w-[112px] sm:w-[130px] md:w-[150px]'} ${hasHardwareSkin ? 'nds-shell-surface' : ''} h-full select-none touch-none z-10 pointer-events-none relative overflow-hidden ${
+                  hasHardwareSkin
+                    ? 'border-l border-black/60'
+                    : shaders.amoled
+                    ? 'bg-black border-l border-zinc-900'
+                    : `${theme.deckBg} border-l border-white/5`
+                }`}
+                style={{
+                  order: 1,
+                  touchAction: 'none',
+                  WebkitTouchCallout: 'none',
+                  userSelect: 'none',
+                }}
+              >
+                {hasHardwareSkin && (
+                  <div
+                    className="absolute left-0 right-0 nds-shell-seam"
+                    style={{ top: '26%' }}
+                  />
+                )}
+                {!shaders.amoled && <div className="absolute inset-y-8 right-1.5 w-2 rounded-full cartridge-grip opacity-25" />}
+              </div>
+            )}
           </>
         )}
 
@@ -2792,9 +3034,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
           <div
             ref={deckRef}
             className={`relative flex-1 min-h-0 overflow-hidden select-none touch-none ${
-              shaders.amoled ? 'bg-black' : isNds ? theme.deckBg : 'bg-black'
-            } ${
-              isNds ? 'border-t border-zinc-800/80' : ''
+              hasHardwareSkin ? 'nds-shell-surface' : shaders.amoled ? 'bg-black' : 'bg-black'
             }`}
             style={{
               order: 1,
@@ -2805,6 +3045,17 @@ export const InGameView: React.FC<InGameViewProps> = ({
             }}
             onContextMenu={(e) => e.preventDefault()}
           >
+            {hasHardwareSkin && (
+              <>
+                <div className="w-full nds-shell-seam" />
+                {isNds && (
+                  <div
+                    className="absolute left-1/2 -translate-x-1/2 bottom-[88px] nds-speaker-grille pointer-events-none z-0 opacity-85"
+                    aria-hidden="true"
+                  />
+                )}
+              </>
+            )}
             {/* Canva Alignment Dot Grid & Guidelines (visible when customizing) */}
             {customizing && (
               <div className="absolute inset-0 pointer-events-none z-10 overflow-hidden">
@@ -2939,15 +3190,17 @@ export const InGameView: React.FC<InGameViewProps> = ({
               </PadGroup>
             )}
 
-            {/* Game Boy Diagonal Speaker Grille Accents (Bottom Right) */}
-            <div className="absolute bottom-3 right-4 flex items-center gap-1.5 rotate-[28deg] opacity-40 pointer-events-none select-none" aria-hidden="true">
-              <div className="w-1.5 h-7 rounded-full bg-black/70 shadow-inner" />
-              <div className="w-1.5 h-8 rounded-full bg-black/70 shadow-inner" />
-              <div className="w-1.5 h-9 rounded-full bg-black/70 shadow-inner" />
-              <div className="w-1.5 h-9 rounded-full bg-black/70 shadow-inner" />
-              <div className="w-1.5 h-8 rounded-full bg-black/70 shadow-inner" />
-              <div className="w-1.5 h-7 rounded-full bg-black/70 shadow-inner" />
-            </div>
+            {/* Game Boy Diagonal Speaker Grille Accents (Bottom Right, non-NDS only) */}
+            {!isNds && (
+              <div className="absolute bottom-3 right-4 flex items-center gap-1.5 rotate-[28deg] opacity-40 pointer-events-none select-none" aria-hidden="true">
+                <div className="w-1.5 h-7 rounded-full bg-black/70 shadow-inner" />
+                <div className="w-1.5 h-8 rounded-full bg-black/70 shadow-inner" />
+                <div className="w-1.5 h-9 rounded-full bg-black/70 shadow-inner" />
+                <div className="w-1.5 h-9 rounded-full bg-black/70 shadow-inner" />
+                <div className="w-1.5 h-8 rounded-full bg-black/70 shadow-inner" />
+                <div className="w-1.5 h-7 rounded-full bg-black/70 shadow-inner" />
+              </div>
+            )}
 
             {/* Movable Select Button in Portrait */}
             {(!hidePad || customizing) && (

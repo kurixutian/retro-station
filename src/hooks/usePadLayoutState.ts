@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { PadLayout, PadGroupId } from '../types';
 import {
   loadPadLayout,
@@ -9,6 +9,7 @@ import {
 } from '../constants/controls';
 
 export function usePadLayoutState(currentSystemKey: string) {
+  const loadedSystemRef = useRef<string>(currentSystemKey);
   const [hidePad, setHidePad] = useState(() => {
     try {
       return localStorage.getItem('retro_hide_pad') === '1';
@@ -35,10 +36,12 @@ export function usePadLayoutState(currentSystemKey: string) {
   const [selectedPad, setSelectedPad] = useState<PadGroupId>('dpad');
 
   useEffect(() => {
+    if (loadedSystemRef.current !== currentSystemKey) return;
     savePadLayout(false, slotPortrait, padLayoutPortrait, currentSystemKey);
   }, [slotPortrait, padLayoutPortrait, currentSystemKey]);
 
   useEffect(() => {
+    if (loadedSystemRef.current !== currentSystemKey) return;
     savePadLayout(true, slotLandscape, padLayoutLandscape, currentSystemKey);
   }, [slotLandscape, padLayoutLandscape, currentSystemKey]);
 
@@ -46,6 +49,7 @@ export function usePadLayoutState(currentSystemKey: string) {
     const handleLayoutUpdate = () => {
       const sp = getActiveSlot(false, currentSystemKey);
       const sl = getActiveSlot(true, currentSystemKey);
+      loadedSystemRef.current = currentSystemKey;
       setSlotPortrait(sp);
       setSlotLandscape(sl);
       setPadLayoutPortrait(loadPadLayout(false, sp, currentSystemKey));
@@ -58,6 +62,7 @@ export function usePadLayoutState(currentSystemKey: string) {
   useEffect(() => {
     const sp = getActiveSlot(false, currentSystemKey);
     const sl = getActiveSlot(true, currentSystemKey);
+    loadedSystemRef.current = currentSystemKey;
     setSlotPortrait(sp);
     setSlotLandscape(sl);
     setPadLayoutPortrait(loadPadLayout(false, sp, currentSystemKey));

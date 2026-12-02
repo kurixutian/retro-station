@@ -29,7 +29,8 @@ import {
   captureWasmMelonNdsScreenshot,
 } from './services/emulator/wasmMelonNds';
 import { isDsv, dsvToRawSrm } from './services/emulator/ndsSaveFormat';
-import { THEMES } from './constants/themes';
+import { THEMES, ACCENT_COLORS, normalizeThemeId, normalizeAccentId } from './constants/themes';
+import type { AccentColorId } from './constants/themes';
 import {
   EMU_INPUT_MAP,
   PAD_KEYS,
@@ -81,7 +82,7 @@ import { autoFetchAndCacheBoxart } from './services/boxartResolver';
 import { isZipFile, isZipBuffer, extractRomsFromZip, isRarFile, isRarBuffer, extractRomsFromRar } from './services/romArchive';
 import { useGamepadInput } from './hooks/useGamepadInput';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.2';
 const RELEASES_API_URL = 'https://api.github.com/repos/kurixutian/retro-station/releases/latest';
 const TAGS_API_URL = 'https://api.github.com/repos/kurixutian/retro-station/tags?per_page=10';
 const UPDATE_CHECK_COOLDOWN_MS = 60 * 60 * 1000;
@@ -457,7 +458,9 @@ export default function App() {
       if (keys.includes(SETTINGS_SYNC_KEY)) {
         try {
           const t = localStorage.getItem('retro_theme');
-          if (t) setThemeId(t);
+          if (t) setThemeId(normalizeThemeId(t));
+          const a = localStorage.getItem('retro_accent');
+          if (a) setAccentId(normalizeAccentId(a));
         } catch (e) {}
         setShaders((prev: Record<string, any>) => {
           try {
@@ -534,11 +537,19 @@ export default function App() {
   }, []);
 
   // Theme & Combinable Shader Pipeline State (Auto-saved to localStorage)
-  const [themeId, setThemeId] = useState(() => {
+  const [themeId, setThemeId] = useState<'midnight' | 'trooper'>(() => {
     try {
-      return localStorage.getItem('retro_theme') || 'midnight';
+      return normalizeThemeId(localStorage.getItem('retro_theme'));
     } catch (e) {
       return 'midnight';
+    }
+  });
+
+  const [accentId, setAccentId] = useState<AccentColorId>(() => {
+    try {
+      return normalizeAccentId(localStorage.getItem('retro_accent'));
+    } catch (e) {
+      return 'emerald';
     }
   });
 
@@ -885,12 +896,20 @@ export default function App() {
     return () => clearInterval(id);
   }, [currentView, sendKey]);
 
-  const theme = THEMES[themeId] || THEMES.midnight;
+  const baseTheme = THEMES[normalizeThemeId(themeId)] || THEMES.midnight;
+  const isLightTheme = !!baseTheme.isLight;
+  const accentDef = ACCENT_COLORS.find((c) => c.id === accentId) || ACCENT_COLORS[0];
+  const activeAccent = isLightTheme ? accentDef.light : accentDef.dark;
+  const theme = useMemo(
+    () => ({ ...baseTheme, hex: activeAccent.hex }),
+    [baseTheme, activeAccent.hex]
+  );
 
   useEffect(() => {
     const root = document.documentElement;
     const isLight = !!theme.isLight;
     root.dataset.theme = theme.id;
+    root.dataset.accent = accentDef.id;
     if (isLight) {
       root.classList.remove('dark');
       root.classList.add('light');
@@ -901,12 +920,15 @@ export default function App() {
       root.style.colorScheme = 'dark';
     }
 
-    // Keep CSS accent tokens synced with the active console edition theme
-    root.style.setProperty('--accent', theme.hex);
-    root.style.setProperty('--accent-soft-bg', `color-mix(in srgb, ${theme.hex} 14%, transparent)`);
-    root.style.setProperty('--accent-soft-border', `color-mix(in srgb, ${theme.hex} 42%, transparent)`);
-    root.style.setProperty('--accent-focus', `color-mix(in srgb, ${theme.hex} 85%, transparent)`);
-    root.style.setProperty('--accent-selection', `color-mix(in srgb, ${theme.hex} 32%, transparent)`);
+    // Keep CSS accent tokens synced with the active theme mode + accent swatch
+    root.style.setProperty('--accent', activeAccent.hex);
+    root.style.setProperty('--accent-hover', activeAccent.hover);
+    root.style.setProperty('--accent-fg', activeAccent.fg);
+    root.style.setProperty('--accent-soft-bg', `color-mix(in srgb, ${activeAccent.hex} 14%, transparent)`);
+    root.style.setProperty('--accent-soft-text', activeAccent.hex);
+    root.style.setProperty('--accent-soft-border', `color-mix(in srgb, ${activeAccent.hex} 40%, transparent)`);
+    root.style.setProperty('--accent-focus', `color-mix(in srgb, ${activeAccent.hex} 85%, transparent)`);
+    root.style.setProperty('--accent-selection', `color-mix(in srgb, ${activeAccent.hex} 32%, transparent)`);
 
     const themeColor = isLight ? '#eae6dd' : (shaders.amoled ? '#000000' : '#0a0a0c');
     document.body.style.backgroundColor = themeColor;
@@ -915,7 +937,7 @@ export default function App() {
     if (metaThemeColor) {
       metaThemeColor.setAttribute('content', themeColor);
     }
-  }, [theme.id, theme.hex, theme.isLight, shaders.amoled]);
+  }, [theme.id, theme.isLight, accentDef.id, activeAccent.hex, activeAccent.hover, activeAccent.fg, shaders.amoled]);
 
   const showToast = useCallback((msg: string, actionUrl: string | null = null) => {
     setToastActionUrl(actionUrl);
@@ -1015,10 +1037,19 @@ export default function App() {
   }, [checkForUpdates]);
 
   const applyTheme = (id: string) => {
-    setThemeId(id);
-    try { localStorage.setItem('retro_theme', id); } catch (e) {}
+    const normalized = normalizeThemeId(id);
+    setThemeId(normalized);
+    try { localStorage.setItem('retro_theme', normalized); } catch (e) {}
     markLocalSaveModified(SETTINGS_SYNC_KEY).catch(() => {});
-    showToast(`Theme Applied: ${THEMES[id]?.name || id}`);
+    showToast(`Theme Applied: ${THEMES[normalized]?.name || normalized}`);
+  };
+
+  const applyAccent = (id: AccentColorId) => {
+    const normalized = normalizeAccentId(id);
+    setAccentId(normalized);
+    try { localStorage.setItem('retro_accent', normalized); } catch (e) {}
+    const label = ACCENT_COLORS.find((c) => c.id === normalized)?.name || normalized;
+    showToast(`Accent Color: ${label}`);
   };
 
   const toggleShader = (key: string) => {
@@ -2541,10 +2572,13 @@ export default function App() {
         theme={theme}
         themeId={themeId}
         applyTheme={applyTheme}
+        accentId={accentId}
+        applyAccent={applyAccent}
+        isInGame={currentView === 'ingame'}
         shaders={shaders}
         toggleShader={toggleShader}
         updateShaderPatch={updateShaderPatch}
-        activeGame={currentView === 'ingame' ? activeGame : detailGame}
+        activeGame={currentView === 'ingame' ? activeGame : null}
         profileRev={profileRev}
         setColorProfile={setColorProfile}
         hapticsEnabled={hapticsEnabled}

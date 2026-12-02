@@ -2,8 +2,12 @@ const DS_WIDTH = 256;
 const DS_HEIGHT = 384;
 const DS_HALF_HEIGHT = 192;
 const DS_FRAME_BYTES = DS_WIDTH * DS_HEIGHT * 4;
+const HYBRID_WIDTH = 1024;
+const HYBRID_HEIGHT = 576;
 const MELON_STATE_MAJOR = 14;
 const AUDIO_MAX_FRAMES = 4096;
+
+export type WasmMelonNdsLayout = 'portrait' | 'hybrid';
 
 const KEY_BIT_MAP: Record<string, number> = {
   actionA: 0,
@@ -50,12 +54,25 @@ export function packMelonAudioSamples(
   return out;
 }
 
+interface GlBlitter {
+  gl: WebGL2RenderingContext;
+  program: WebGLProgram;
+  vao: WebGLVertexArrayObject;
+  vbo: WebGLBuffer;
+  tex: WebGLTexture;
+  vertexCount: number;
+}
+
 interface MelonSession {
   mod: any;
   inst: number;
   canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D;
-  imageData: ImageData;
+  layout: WasmMelonNdsLayout;
+  glBlitter: GlBlitter | null;
+  ctx2d: CanvasRenderingContext2D | null;
+  offscreen2d: HTMLCanvasElement | null;
+  offscreenCtx2d: CanvasRenderingContext2D | null;
+  imageData: ImageData | null;
   audioCtx: AudioContext | null;
   audioNode: AudioWorkletNode | ScriptProcessorNode | null;
   audioBufPtr: number;
@@ -228,12 +245,186 @@ function pumpAudio(s: MelonSession): void {
   }
 }
 
+const PORTRAIT_VERTS = new Float32Array([
+  -1,  1, 0, 0,
+   1,  1, 1, 0,
+  -1, -1, 0, 1,
+  -1, -1, 0, 1,
+   1,  1, 1, 0,
+   1, -1, 1, 1,
+]);
+
+const HYBRID_VERTS = new Float32Array([
+  // Big left 4:3 top screen (x: -1..0.5, y: -1..1, v: 0..0.5)
+  -1.0,  1.0, 0, 0.0,
+   0.5,  1.0, 1, 0.0,
+  -1.0, -1.0, 0, 0.5,
+  -1.0, -1.0, 0, 0.5,
+   0.5,  1.0, 1, 0.0,
+   0.5, -1.0, 1, 0.5,
+  // Small top-right 4:3 bottom screen (x: 0.5..1.0, y: 1/3..1.0, v: 0.5..1.0)
+   0.5,  1.0,     0, 0.5,
+   1.0,  1.0,     1, 0.5,
+   0.5,  1 / 3,   0, 1.0,
+   0.5,  1 / 3,   0, 1.0,
+   1.0,  1.0,     1, 0.5,
+   1.0,  1 / 3,   1, 1.0,
+]);
+
+function createGlBlitter(canvas: HTMLCanvasElement): GlBlitter | null {
+  const gl = canvas.getContext('webgl2', {
+    alpha: false,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    preserveDrawingBuffer: true,
+  });
+  if (!gl) return null;
+
+  const vsSrc = `#version 300 es
+in vec2 a_pos;
+in vec2 a_uv;
+out vec2 v_uv;
+void main() {
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+  v_uv = a_uv;
+}`;
+  const fsSrc = `#version 300 es
+precision mediump float;
+uniform sampler2D u_tex;
+in vec2 v_uv;
+out vec4 outColor;
+void main() {
+  outColor = texture(u_tex, v_uv);
+}`;
+
+  const compile = (type: number, src: string): WebGLShader | null => {
+    const sh = gl.createShader(type);
+    if (!sh) return null;
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      gl.deleteShader(sh);
+      return null;
+    }
+    return sh;
+  };
+
+  const vs = compile(gl.VERTEX_SHADER, vsSrc);
+  const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+  if (!vs || !fs) {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    return null;
+  }
+
+  const program = gl.createProgram();
+  if (!program) {
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return null;
+  }
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    gl.deleteProgram(program);
+    return null;
+  }
+
+  const vao = gl.createVertexArray();
+  const vbo = gl.createBuffer();
+  const tex = gl.createTexture();
+  if (!vao || !vbo || !tex) {
+    if (vao) gl.deleteVertexArray(vao);
+    if (vbo) gl.deleteBuffer(vbo);
+    if (tex) gl.deleteTexture(tex);
+    gl.deleteProgram(program);
+    return null;
+  }
+
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, PORTRAIT_VERTS, gl.STATIC_DRAW);
+
+  const posLoc = gl.getAttribLocation(program, 'a_pos');
+  const uvLoc = gl.getAttribLocation(program, 'a_uv');
+  gl.enableVertexAttribArray(posLoc);
+  gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 16, 0);
+  gl.enableVertexAttribArray(uvLoc);
+  gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 16, 8);
+
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, DS_WIDTH, DS_HEIGHT, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+  gl.useProgram(program);
+  const texLoc = gl.getUniformLocation(program, 'u_tex');
+  if (texLoc) gl.uniform1i(texLoc, 0);
+  gl.clearColor(0, 0, 0, 1);
+
+  return { gl, program, vao, vbo, tex, vertexCount: 6 };
+}
+
+function applyCanvasLayout(s: MelonSession, layout: WasmMelonNdsLayout): void {
+  s.layout = layout;
+  const targetW = layout === 'hybrid' ? HYBRID_WIDTH : DS_WIDTH;
+  const targetH = layout === 'hybrid' ? HYBRID_HEIGHT : DS_HEIGHT;
+  if (s.canvas.width !== targetW) s.canvas.width = targetW;
+  if (s.canvas.height !== targetH) s.canvas.height = targetH;
+
+  if (s.glBlitter) {
+    const { gl, vbo } = s.glBlitter;
+    const verts = layout === 'hybrid' ? HYBRID_VERTS : PORTRAIT_VERTS;
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    s.glBlitter.vertexCount = layout === 'hybrid' ? 12 : 6;
+    gl.viewport(0, 0, targetW, targetH);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  } else if (s.ctx2d) {
+    s.ctx2d.imageSmoothingEnabled = false;
+    s.ctx2d.fillStyle = '#000000';
+    s.ctx2d.fillRect(0, 0, targetW, targetH);
+  }
+}
+
 function drawFrame(s: MelonSession): void {
   const ptr = s.mod._pilas_get_framebuffer_ptr(s.inst);
   const size = s.mod._pilas_get_framebuffer_size(s.inst);
   if (!ptr || size < DS_FRAME_BYTES) return;
-  s.imageData.data.set(s.mod.HEAPU8.subarray(ptr, ptr + DS_FRAME_BYTES));
-  s.ctx.putImageData(s.imageData, 0, 0);
+  const frameBytes = s.mod.HEAPU8.subarray(ptr, ptr + DS_FRAME_BYTES);
+
+  if (s.glBlitter) {
+    const { gl, program, vao, tex, vertexCount } = s.glBlitter;
+    gl.viewport(0, 0, s.canvas.width, s.canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(program);
+    gl.bindVertexArray(vao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, DS_WIDTH, DS_HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, frameBytes);
+    gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
+    return;
+  }
+
+  if (s.ctx2d && s.imageData) {
+    s.imageData.data.set(frameBytes);
+    if (s.layout === 'hybrid' && s.offscreen2d && s.offscreenCtx2d) {
+      s.offscreenCtx2d.putImageData(s.imageData, 0, 0);
+      s.ctx2d.imageSmoothingEnabled = false;
+      s.ctx2d.fillStyle = '#000000';
+      s.ctx2d.fillRect(0, 0, HYBRID_WIDTH, HYBRID_HEIGHT);
+      s.ctx2d.drawImage(s.offscreen2d, 0, 0, DS_WIDTH, DS_HALF_HEIGHT, 0, 0, 768, HYBRID_HEIGHT);
+      s.ctx2d.drawImage(s.offscreen2d, 0, DS_HALF_HEIGHT, DS_WIDTH, DS_HALF_HEIGHT, 768, 0, 256, 192);
+    } else {
+      s.ctx2d.putImageData(s.imageData, 0, 0);
+    }
+  }
 }
 
 function tick(now: number): void {
@@ -271,16 +462,38 @@ export interface StartWasmMelonNdsOpts {
   initialSram?: Uint8Array | null;
   initialState?: Uint8Array | null;
   muted?: boolean;
+  layout?: WasmMelonNdsLayout;
 }
 
 export async function startWasmMelonNds(opts: StartWasmMelonNdsOpts): Promise<void> {
   stopWasmMelonNds();
 
-  const { canvas, romBytes, romName = 'game.nds', initialSram, initialState, muted = false } = opts;
-  canvas.width = DS_WIDTH;
-  canvas.height = DS_HEIGHT;
-  const ctx = canvas.getContext('2d', { alpha: false });
-  if (!ctx) throw new Error('Canvas 2D context unavailable');
+  const {
+    canvas,
+    romBytes,
+    romName = 'game.nds',
+    initialSram,
+    initialState,
+    muted = false,
+    layout = 'portrait',
+  } = opts;
+  canvas.width = layout === 'hybrid' ? HYBRID_WIDTH : DS_WIDTH;
+  canvas.height = layout === 'hybrid' ? HYBRID_HEIGHT : DS_HEIGHT;
+
+  const glBlitter = createGlBlitter(canvas);
+  let ctx2d: CanvasRenderingContext2D | null = null;
+  let offscreen2d: HTMLCanvasElement | null = null;
+  let offscreenCtx2d: CanvasRenderingContext2D | null = null;
+  let imageData: ImageData | null = null;
+  if (!glBlitter) {
+    ctx2d = canvas.getContext('2d', { alpha: false });
+    if (!ctx2d) throw new Error('Canvas WebGL2 and 2D contexts unavailable');
+    offscreen2d = document.createElement('canvas');
+    offscreen2d.width = DS_WIDTH;
+    offscreen2d.height = DS_HEIGHT;
+    offscreenCtx2d = offscreen2d.getContext('2d');
+    imageData = ctx2d.createImageData(DS_WIDTH, DS_HEIGHT);
+  }
 
   const mod = await loadPilasModule();
   const inst = mod._pilas_create();
@@ -323,8 +536,12 @@ export async function startWasmMelonNds(opts: StartWasmMelonNdsOpts): Promise<vo
     mod,
     inst,
     canvas,
-    ctx,
-    imageData: ctx.createImageData(DS_WIDTH, DS_HEIGHT),
+    layout,
+    glBlitter,
+    ctx2d,
+    offscreen2d,
+    offscreenCtx2d,
+    imageData,
     audioCtx: null,
     audioNode: null,
     audioBufPtr: 0,
@@ -343,8 +560,16 @@ export async function startWasmMelonNds(opts: StartWasmMelonNdsOpts): Promise<vo
     destroyed: false,
   };
   session = nextSession;
+  applyCanvasLayout(nextSession, layout);
   initAudio(nextSession);
   nextSession.rafId = requestAnimationFrame(tick);
+}
+
+export function setWasmMelonNdsLayout(layout: WasmMelonNdsLayout): void {
+  const s = session;
+  if (!s || s.destroyed || s.layout === layout) return;
+  applyCanvasLayout(s, layout);
+  drawFrame(s);
 }
 
 export function stopWasmMelonNds(): void {
@@ -356,6 +581,15 @@ export function stopWasmMelonNds(): void {
     try { s.unlockCleanup(); } catch {}
   }
   if (s.rafId) cancelAnimationFrame(s.rafId);
+  if (s.glBlitter) {
+    try {
+      const { gl, tex, vbo, vao, program } = s.glBlitter;
+      gl.deleteTexture(tex);
+      gl.deleteBuffer(vbo);
+      gl.deleteVertexArray(vao);
+      gl.deleteProgram(program);
+    } catch {}
+  }
   if (s.audioNode) {
     try { s.audioNode.disconnect(); } catch {}
   }
@@ -399,12 +633,33 @@ export function sendWasmMelonNdsButton(name: string, pressed: boolean): void {
   s.mod._pilas_set_key_mask(s.inst, s.keyMask);
 }
 
+export function sendWasmMelonNdsBottomTouch(u: number, v: number, pressed: boolean): void {
+  const s = session;
+  if (!s || s.destroyed) return;
+  if (pressed) unlockWasmMelonNdsAudio();
+  if (!pressed) {
+    s.mod._pilas_set_touch(s.inst, 0, 0, 0);
+    return;
+  }
+  const x = Math.min(DS_WIDTH - 1, Math.max(0, Math.floor(u * DS_WIDTH)));
+  const y = Math.min(DS_HALF_HEIGHT - 1, Math.max(0, Math.floor(v * DS_HALF_HEIGHT)));
+  s.mod._pilas_set_touch(s.inst, x, y, 1);
+}
+
 export function sendWasmMelonNdsTouch(normX: number, normY: number, pressed: boolean): void {
   const s = session;
   if (!s || s.destroyed) return;
   if (pressed) unlockWasmMelonNdsAudio();
   if (!pressed) {
     s.mod._pilas_set_touch(s.inst, 0, 0, 0);
+    return;
+  }
+  if (s.layout === 'hybrid') {
+    if (normX < 0.75 || normX > 1 || normY < 0 || normY > 1 / 3) {
+      s.mod._pilas_set_touch(s.inst, 0, 0, 0);
+      return;
+    }
+    sendWasmMelonNdsBottomTouch((normX - 0.75) / 0.25, normY * 3, true);
     return;
   }
   const x = Math.floor(normX * DS_WIDTH);

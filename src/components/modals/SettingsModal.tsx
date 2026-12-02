@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Sliders, X, Tv, Check, Vibrate, Cloud, ChevronRight, ChevronLeft, Sparkles, Gamepad2, Coffee, Move, RotateCcw, Layers, Box, Activity, RefreshCw } from 'lucide-react';
+import { Sliders, X, Tv, Check, Vibrate, Cloud, ChevronRight, ChevronLeft, Sparkles, Gamepad2, Coffee, Move, RotateCcw, Layers, Box, Activity, RefreshCw, Moon, Sun, Palette } from 'lucide-react';
 import { COLOR_PROFILES } from '../../constants/shaders';
-import { THEMES } from '../../constants/themes';
+import { THEMES, ACCENT_COLORS } from '../../constants/themes';
+import type { AccentColorId } from '../../constants/themes';
 import {
   resolveTier1Config,
   resolveTier2Config,
@@ -27,6 +28,9 @@ interface SettingsModalProps {
   theme: Theme;
   themeId: string;
   applyTheme: (id: string) => void;
+  accentId?: AccentColorId;
+  applyAccent?: (id: AccentColorId) => void;
+  isInGame?: boolean;
   shaders: Record<string, any>;
   toggleShader: (key: string) => void;
   updateShaderPatch?: (
@@ -49,12 +53,7 @@ interface SettingsModalProps {
   onCheckForUpdates?: () => void;
 }
 
-type SettingsPanel = 'menu' | 'display' | 'controls';
-
-const SETTINGS_PANELS: { id: SettingsPanel; label: string; desc: string; icon: React.FC<{ className?: string }> }[] = [
-  { id: 'display', label: 'Display & Appearance', desc: 'Visual tiers (Pixel+, 2.5D, HD-2D Diorama) & CRT filters', icon: Tv },
-  { id: 'controls', label: 'Controls & Haptic', desc: 'Haptics, gamepad & keyboard shortcuts', icon: Vibrate },
-];
+type SettingsPanel = 'menu' | 'display' | 'graphics' | 'controls';
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
@@ -62,6 +61,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   theme,
   themeId,
   applyTheme,
+  accentId = 'emerald',
+  applyAccent,
+  isInGame = false,
   shaders,
   toggleShader,
   updateShaderPatch,
@@ -73,13 +75,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenCloudSync,
   onOpenControls,
   rendererDiagnostics = null,
-  appVersion = '1.3.0',
+  appVersion = '1.3.2',
   availableUpdate = null,
   checkingUpdate = false,
   onCheckForUpdates,
 }) => {
   const [activePanel, setActivePanel] = useState<SettingsPanel>('menu');
-  const isNds = Boolean(activeGame && (isNdsCore(activeGame.core) || activeGame.shortSystem === 'NDS'));
+  const shortSystem = (activeGame?.shortSystem || '').toUpperCase();
+  const isNds = Boolean(activeGame && (isNdsCore(activeGame.core) || shortSystem === 'NDS'));
+  const isHandheldGb = shortSystem === 'GB' || shortSystem === 'GBC' || shortSystem === 'GBA';
+  const settingsPanels: { id: Exclude<SettingsPanel, 'menu'>; label: string; desc: string; icon: React.FC<{ className?: string }> }[] = [
+    ...(isInGame
+      ? [{
+          id: 'graphics' as const,
+          label: 'Shaders & Graphics',
+          desc: isNds ? 'DS LCD & screen filters' : 'CRT/LCD filters & experimental graphics',
+          icon: Sparkles,
+        }]
+      : []),
+    { id: 'display', label: 'Display & Appearance', desc: 'Theme, accent color & AMOLED black', icon: Tv },
+    { id: 'controls', label: 'Controls & Haptic', desc: 'Haptics, gamepad & keyboard shortcuts', icon: Vibrate },
+  ];
   const [scopePerGame, setScopePerGame] = useState<boolean>(false);
   const [runtimeProfile, setRuntimeProfile] = useState<ResolvedRuntimeEnhancement | null>(null);
   const [reduceMotion, setReduceMotion] = useState(() => {
@@ -219,7 +235,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       : syncState.status === 'needs_reauth' || syncState.status === 'error'
         ? { label: 'Not Synced', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/30' }
         : syncState.user
-          ? { label: 'Synced', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' }
+          ? { label: 'Synced', cls: theme.accentSoft }
           : null;
 
   return (
@@ -254,7 +270,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h2 id="settings-dialog-title" className={`text-base font-bold ${
               theme.isLight ? 'text-[#121214]' : 'text-[#f4f4f6]'
             }`}>
-              {activePanel === 'menu' ? 'Configuration' : SETTINGS_PANELS.find((p) => p.id === activePanel)?.label}
+              {activePanel === 'menu' ? 'Configuration' : settingsPanels.find((p) => p.id === activePanel)?.label}
             </h2>
           </div>
           <button
@@ -274,7 +290,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* CATEGORY PICKER: choose which settings to open */}
           {activePanel === 'menu' && (
             <div className="grid grid-cols-1 gap-2.5">
-              {SETTINGS_PANELS.map((panel) => {
+              {settingsPanels.map((panel) => {
                 const Icon = panel.icon;
                 return (
                   <button
@@ -351,23 +367,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          {/* PANEL 1: DISPLAY & APPEARANCE */}
+          {/* PANEL 1: DISPLAY & APPEARANCE (Global) */}
           {activePanel === 'display' && (
-            <div className="space-y-6">
-              {/* Console Shell Edition Picker */}
+            <div className="space-y-5">
+              {/* Theme Mode (Dark / Light) */}
               <div className="space-y-2.5">
                 <h3 className={`text-xs font-bold ${theme.isLight ? 'text-[#575654]' : 'text-[#8e8e93]'}`}>
-                  Console Shell Edition
+                  Theme
                 </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {Object.values(THEMES).map((t) => {
-                    const active = themeId === t.id;
+                <div className="grid grid-cols-2 gap-2.5">
+                  {([
+                    { id: 'midnight', label: 'Dark Mode', Icon: Moon },
+                    { id: 'trooper', label: 'Light Mode', Icon: Sun },
+                  ] as const).map(({ id, label, Icon }) => {
+                    const active = (theme.isLight ? 'trooper' : 'midnight') === id || themeId === id;
                     return (
                       <button
-                        key={t.id}
+                        key={id}
                         type="button"
-                        onClick={() => applyTheme(t.id)}
-                        className={`text-left p-2.5 rounded-xl border transition flex items-center gap-2.5 tactile-btn ${theme.focusRing} ${
+                        onClick={() => applyTheme(id)}
+                        className={`text-left p-3 rounded-xl border transition flex items-center justify-between gap-2.5 tactile-btn cursor-pointer ${theme.focusRing} ${
                           active
                             ? theme.isLight
                               ? 'accent-surface text-zinc-900 font-bold'
@@ -377,18 +396,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               : 'bg-zinc-900/70 border-zinc-800 text-zinc-300 hover:bg-zinc-900'
                         }`}
                       >
-                        <span
-                          className="w-4 h-4 rounded-full shrink-0 border border-white/25"
-                          style={{ backgroundColor: t.hex }}
-                        />
-                        <span className="text-xs truncate">{t.name}</span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Icon className={`w-4 h-4 shrink-0 ${active ? theme.accentText : ''}`} />
+                          <span className="text-xs truncate">{label}</span>
+                        </div>
+                        {active && (
+                          <span className="w-4 h-4 rounded-md flex items-center justify-center accent-solid shrink-0">
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          </span>
+                        )}
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              {/* AMOLED Toggles */}
+              {/* Accent Color Picker */}
+              <div className="space-y-2.5">
+                <h3 className={`text-xs font-bold flex items-center gap-1.5 ${theme.isLight ? 'text-[#575654]' : 'text-[#8e8e93]'}`}>
+                  <Palette className={`w-4 h-4 ${theme.accentText}`} />
+                  <span>Accent Color</span>
+                </h3>
+                <div className="grid grid-cols-5 gap-2">
+                  {ACCENT_COLORS.map((swatch) => {
+                    const active = accentId === swatch.id;
+                    const swatchHex = theme.isLight ? swatch.light.hex : swatch.dark.hex;
+                    return (
+                      <button
+                        key={swatch.id}
+                        type="button"
+                        onClick={() => applyAccent?.(swatch.id)}
+                        aria-pressed={active}
+                        className={`p-2 rounded-xl border transition flex flex-col items-center justify-center gap-1.5 tactile-btn cursor-pointer ${theme.focusRing} ${
+                          active
+                            ? theme.isLight
+                              ? 'accent-surface text-zinc-900 font-bold'
+                              : 'accent-surface text-white font-bold'
+                            : theme.isLight
+                              ? 'bg-stone-200/70 border-stone-300 text-zinc-700 hover:bg-stone-200'
+                              : 'bg-zinc-900/70 border-zinc-800 text-zinc-300 hover:bg-zinc-900'
+                        }`}
+                      >
+                        <span
+                          className="w-5 h-5 rounded-full flex items-center justify-center border border-white/25 shadow-sm"
+                          style={{ backgroundColor: swatchHex, color: theme.isLight ? swatch.light.fg : swatch.dark.fg }}
+                        >
+                          {active && <Check className="w-3 h-3 stroke-[3]" />}
+                        </span>
+                        <span className="text-[10px] truncate w-full text-center">{swatch.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* AMOLED Black Mode Toggle */}
               <div className="space-y-2.5">
                 <button
                   type="button"
@@ -418,18 +480,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div
                     className={`shrink-0 w-12 h-6 rounded-full transition-colors p-0.5 flex items-center ${
                       shaders.amoled
-                        ? 'justify-end'
+                        ? 'justify-end accent-solid'
                         : theme.isLight
                           ? 'bg-stone-300 border border-stone-400 justify-start'
                           : 'bg-zinc-800 border border-zinc-700 justify-start'
                     }`}
-                    style={{ backgroundColor: shaders.amoled ? theme.hex : undefined }}
                   >
                     <div className="w-5 h-5 rounded-full bg-white shadow-md" />
                   </div>
                 </button>
               </div>
+            </div>
+          )}
 
+          {/* PANEL 2: SHADERS & GRAPHICS (In-Game Config only) */}
+          {activePanel === 'graphics' && isInGame && (
+            <div className="space-y-6">
               {!isNds && (
                 <button
                   type="button"
@@ -468,7 +534,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         : 'Uses original emulator output and hides experimental graphics controls.'}
                     </p>
                   </div>
-                  <div className={`shrink-0 w-12 h-6 rounded-full transition-colors p-0.5 flex items-center ${shaders.experimentalGraphics !== false ? 'justify-end' : theme.isLight ? 'bg-stone-300 border border-stone-400 justify-start' : 'bg-zinc-800 border border-zinc-700 justify-start'}`} style={{ backgroundColor: shaders.experimentalGraphics !== false ? theme.hex : undefined }}>
+                  <div
+                    className={`shrink-0 w-12 h-6 rounded-full transition-colors p-0.5 flex items-center ${
+                      shaders.experimentalGraphics !== false
+                        ? 'justify-end accent-solid'
+                        : theme.isLight
+                          ? 'bg-stone-300 border border-stone-400 justify-start'
+                          : 'bg-zinc-800 border border-zinc-700 justify-start'
+                    }`}
+                  >
                     <div className="w-5 h-5 rounded-full bg-white shadow-md" />
                   </div>
                 </button>
@@ -586,7 +660,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </span>
                           <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded uppercase font-bold border ${
                             selected
-                              ? 'accent-solid text-zinc-950'
+                              ? 'accent-solid'
                               : theme.isLight
                                 ? 'bg-stone-300/70 border-stone-400 text-stone-700'
                                 : 'bg-zinc-950 border-zinc-800 text-zinc-400'
@@ -611,7 +685,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="checkbox"
                         checked={scopePerGame}
                         onChange={(e) => setScopePerGame(e.target.checked)}
-                        className="rounded accent-emerald-500"
+                        className="rounded accent-range"
                       />
                       <span className="truncate font-semibold">
                         Save settings only for {getGameDisplayTitle(activeGame)}
@@ -676,7 +750,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               {q.title}
                             </span>
                             {selected && (
-                              <div className="w-4 h-4 rounded-md flex items-center justify-center accent-solid text-zinc-950 shrink-0">
+                              <div className="w-4 h-4 rounded-md flex items-center justify-center accent-solid shrink-0">
                                 <Check className="w-3 h-3 stroke-[3]" />
                               </div>
                             )}
@@ -753,21 +827,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span>Sharpening (Halo-Clamped)</span>
                         <span className="font-mono opacity-80">{Math.round(tier1.sharpen * 200)}%</span>
                       </div>
-                      <input type="range" min="0" max="0.5" step="0.05" value={tier1.sharpen} onChange={(e) => applyTierPatch({ visualMode: ensureEnhancedMode(), hdr3d: true, sharpen: parseFloat(e.target.value) })} className="w-full accent-emerald-500 cursor-pointer" aria-label="Sharpening strength" />
+                      <input type="range" min="0" max="0.5" step="0.05" value={tier1.sharpen} onChange={(e) => applyTierPatch({ visualMode: ensureEnhancedMode(), hdr3d: true, sharpen: parseFloat(e.target.value) })} className="w-full accent-range cursor-pointer" aria-label="Sharpening strength" />
                     </div>
                     <div>
                       <div className="flex items-center justify-between text-[11px] font-bold">
                         <span>Highlight Bloom (Bright-Pass Only)</span>
                         <span className="font-mono opacity-80">{Math.round((tier1.bloom / 0.35) * 100)}%</span>
                       </div>
-                      <input type="range" min="0" max="0.35" step="0.035" value={tier1.bloom} onChange={(e) => applyTierPatch({ visualMode: ensureEnhancedMode(), hdr3d: true, bloom: parseFloat(e.target.value) })} className="w-full accent-emerald-500 cursor-pointer" aria-label="Highlight bloom strength" />
+                      <input type="range" min="0" max="0.35" step="0.035" value={tier1.bloom} onChange={(e) => applyTierPatch({ visualMode: ensureEnhancedMode(), hdr3d: true, bloom: parseFloat(e.target.value) })} className="w-full accent-range cursor-pointer" aria-label="Highlight bloom strength" />
                     </div>
                     <div>
                       <div className="flex items-center justify-between text-[11px] font-bold">
                         <span>Subtle Vignette</span>
                         <span className="font-mono opacity-80">{Math.round((tier1.vignette / 0.25) * 100)}%</span>
                       </div>
-                      <input type="range" min="0" max="0.25" step="0.025" value={tier1.vignette} onChange={(e) => applyTierPatch({ visualMode: ensureEnhancedMode(), hdr3d: true, vignette: parseFloat(e.target.value) })} className="w-full accent-emerald-500 cursor-pointer" aria-label="Vignette strength" />
+                      <input type="range" min="0" max="0.25" step="0.025" value={tier1.vignette} onChange={(e) => applyTierPatch({ visualMode: ensureEnhancedMode(), hdr3d: true, vignette: parseFloat(e.target.value) })} className="w-full accent-range cursor-pointer" aria-label="Vignette strength" />
                     </div>
                   </div>
                 </div>
@@ -1004,7 +1078,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       title: 'CRT Curved Glass',
                       desc: 'Rounded Trinitron-style cabinet bezel corners'
                     }
-                  ].filter((item) => !isNds || (item.key !== 'rgbBloom' && item.key !== 'crtCurve')).map((item) => {
+                  ].filter((item) => {
+                    if (isNds) return item.key !== 'rgbBloom' && item.key !== 'crtCurve';
+                    if (item.key === 'gbGrid' && !isHandheldGb) return false;
+                    return true;
+                  }).map((item) => {
                     const checked = shaders[item.key];
                     return (
                       <button
@@ -1023,7 +1101,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <div
                           className={`mt-0.5 w-5 h-5 rounded-md flex items-center justify-center border shrink-0 ${
                             checked
-                              ? 'accent-solid text-zinc-950'
+                              ? 'accent-solid'
                               : theme.isLight
                                 ? 'border-stone-400 bg-white'
                                 : 'border-zinc-700 bg-zinc-950'
@@ -1043,8 +1121,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Renderer Diagnostics (in-game only, measured locally) */}
-              {rendererDiagnostics && (
+              {/* Renderer Diagnostics (in-game non-NDS WebGL only, measured locally) */}
+              {!isNds && rendererDiagnostics && (
                 <div className="space-y-2.5">
                   <h3 className={`text-xs font-bold flex items-center gap-1.5 ${theme.isLight ? 'text-[#575654]' : 'text-[#8e8e93]'}`}>
                     <Activity className={`w-4 h-4 ${theme.accentText}`} />
@@ -1166,11 +1244,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   setHapticsEnabled?.(next);
                   haptics.setEnabled(next);
                 }}
-                className={`w-full text-left p-4 rounded-2xl border transition cursor-pointer flex items-center justify-between gap-3 tactile-btn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                className={`w-full text-left p-4 rounded-2xl border transition cursor-pointer flex items-center justify-between gap-3 tactile-btn focus-visible:outline-none ${theme.focusRing} ${
                   hapticsEnabled
                     ? theme.isLight
-                      ? 'bg-sky-500/15 border-sky-600/40 text-zinc-900'
-                      : 'bg-sky-500/15 border-sky-500/50 text-white'
+                      ? 'accent-surface text-zinc-900'
+                      : 'accent-surface text-white'
                     : theme.isLight
                       ? 'bg-stone-200/80 border-stone-300 text-zinc-800 hover:bg-stone-200'
                       : 'bg-zinc-900/70 border-zinc-800 text-zinc-300 hover:bg-zinc-900'
@@ -1178,7 +1256,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <Vibrate className={`w-4 h-4 ${hapticsEnabled ? (theme.isLight ? 'text-sky-600' : 'text-sky-400') : theme.isLight ? 'text-stone-500' : 'text-zinc-500'}`} />
+                    <Vibrate className={`w-4 h-4 ${hapticsEnabled ? theme.accentText : theme.isLight ? 'text-stone-500' : 'text-zinc-500'}`} />
                     <span className={`text-sm font-extrabold ${theme.isLight ? 'text-zinc-900' : 'text-white'}`}>Haptic Vibration</span>
                   </div>
                   <p className={`text-xs leading-snug ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`}>
@@ -1189,7 +1267,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div
                   className={`shrink-0 w-12 h-6 rounded-full transition-colors p-0.5 flex items-center ${
                     hapticsEnabled
-                      ? 'bg-sky-500 justify-end'
+                      ? 'accent-solid justify-end'
                       : theme.isLight
                         ? 'bg-stone-300 border border-stone-400 justify-start'
                         : 'bg-zinc-800 border border-zinc-700 justify-start'

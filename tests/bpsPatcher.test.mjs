@@ -187,3 +187,71 @@ test('applyUpsPatch rejects wrong base ROM and corrupt patch checksum', () => {
   corrupt[corrupt.length - 1] ^= 0xff;
   assert.throws(() => applyUpsPatch(source, corrupt), /Corrupt UPS patch/);
 });
+
+function encodeVcdVarInt(value) {
+  const bytes = [];
+  let v = value;
+  bytes.unshift(v & 0x7f);
+  v = Math.floor(v / 128);
+  while (v > 0) {
+    bytes.unshift(0x80 | (v & 0x7f));
+    v = Math.floor(v / 128);
+  }
+  return bytes;
+}
+
+function adler32BE(bytes) {
+  let a = 1;
+  let b = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    a = (a + bytes[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  const val = ((b << 16) | a) >>> 0;
+  return [(val >>> 24) & 0xff, (val >>> 16) & 0xff, (val >>> 8) & 0xff, val & 0xff];
+}
+
+test('applyRomPatch decodes VCDIFF .xdelta with VCD_SOURCE COPY, ADD, RUN, and VCD_ADLER32', () => {
+  const source = new TextEncoder().encode('HELLO_NDS_WORLD!');
+  // Target: "HELLO_XDELTA_!!!!" (len 17)
+  // COPY 6 bytes from source[0] ("HELLO_") -> op code 21 (COPY size=6, mode=0), addr=0
+  // ADD 7 bytes ("XDELTA_") -> op code 8 (ADD size=7)
+  // RUN 4 bytes ('!') -> op code 0 (RUN 0), size=4, data='!'
+  const expectedTarget = new TextEncoder().encode('HELLO_XDELTA_!!!!');
+  const dataSec = [...new TextEncoder().encode('XDELTA_'), 0x21];
+  const instSec = [22, 8, 0, ...encodeVcdVarInt(4)];
+  const addrSec = [...encodeVcdVarInt(0)];
+  const adler = adler32BE(expectedTarget);
+  const deltaBody = [
+    ...encodeVcdVarInt(expectedTarget.length),
+    0x00, // delIndicator
+    ...encodeVcdVarInt(dataSec.length),
+    ...encodeVcdVarInt(instSec.length),
+    ...encodeVcdVarInt(addrSec.length),
+    ...adler,
+    ...dataSec,
+    ...instSec,
+    ...addrSec,
+  ];
+  const appMeta = Array.from(new TextEncoder().encode('boundless-black-2'));
+  const patch = new Uint8Array([
+    0xd6, 0xc3, 0xc4, 0x00, // VCDIFF magic + version 0
+    0x04, // VCD_APPHEADER
+    ...encodeVcdVarInt(appMeta.length),
+    ...appMeta,
+    0x01 | 0x04, // VCD_SOURCE | VCD_ADLER32
+    ...encodeVcdVarInt(source.length),
+    ...encodeVcdVarInt(0),
+    ...encodeVcdVarInt(deltaBody.length),
+    ...deltaBody,
+  ]);
+
+  const result = applyRomPatch(source, patch);
+  assert.equal(new TextDecoder().decode(result.patched), 'HELLO_XDELTA_!!!!');
+  assert.equal(result.metadata, 'boundless-black-2');
+  assert.equal(result.sourceCrc32, formatCrc32Hex(computeCrc32(source)));
+  assert.equal(result.targetCrc32, formatCrc32Hex(computeCrc32(expectedTarget)));
+
+  const wrongSource = new TextEncoder().encode('WRONG_NDS_WORLD!');
+  assert.throws(() => applyRomPatch(wrongSource, patch), /xdelta checksum mismatch/);
+});

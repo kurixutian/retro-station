@@ -144,6 +144,8 @@ public class NativeNdsPlugin extends Plugin {
         int width = Math.max(1, call.getInt("width", 1));
         int height = Math.max(1, call.getInt("height", 1));
         String sramBase64 = call.getString("sramBase64");
+        String rawLayout = call.getString("screenLayout", "top-bottom");
+        String screenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
 
         getActivity().runOnUiThread(() -> {
             try {
@@ -166,7 +168,7 @@ public class NativeNdsPlugin extends Plugin {
                 data.setGameFilePath(romPath);
                 data.setSystemDirectory(sysDir.getAbsolutePath());
                 data.setSavesDirectory(saveDir.getAbsolutePath());
-                data.setPreferLowLatencyAudio(true);
+                data.setPreferLowLatencyAudio(false);
                 data.setRumbleEventsEnabled(false);
                 if (sramBase64 != null && !sramBase64.isEmpty()) {
                     try {
@@ -178,10 +180,18 @@ public class NativeNdsPlugin extends Plugin {
                 data.setShader(ShaderConfig.Sharp.INSTANCE);
                 data.setVariables(new Variable[] {
                     new Variable("melonds_jit_enable", "enabled", null),
+                    new Variable("melonds_jit_branch_optimisations", "enabled", null),
+                    new Variable("melonds_jit_literal_optimisations", "enabled", null),
+                    new Variable("melonds_jit_fast_memory", "enabled", null),
                     new Variable("melonds_boot_mode", "direct", null),
                     new Variable("melonds_render_mode", "opengl", null),
                     new Variable("melonds_opengl_resolution", "2", null),
-                    new Variable("melonds_opengl_better_polygons", "enabled", null)
+                    new Variable("melonds_opengl_better_polygons", "enabled", null),
+                    new Variable("melonds_audio_bitdepth", "16-bit", null),
+                    new Variable("melonds_audio_interpolation", "cosine", null),
+                    new Variable("melonds_screen_layout1", screenLayout, null),
+                    new Variable("melonds_hybrid_ratio", "3", null),
+                    new Variable("melonds_hybrid_small_screen", "bottom", null)
                 });
 
                 GLRetroView view = new GLRetroView(getContext(), data);
@@ -236,6 +246,8 @@ public class NativeNdsPlugin extends Plugin {
         int width = Math.max(1, call.getInt("width", 1));
         int height = Math.max(1, call.getInt("height", 1));
         String sramBase64 = call.getString("sramBase64");
+        String rawLayout = call.getString("screenLayout", "top-bottom");
+        String screenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
 
         getActivity().runOnUiThread(() -> {
             if (retroView == null) {
@@ -251,6 +263,28 @@ public class NativeNdsPlugin extends Plugin {
                 lp.topMargin = Math.max(0, y);
                 retroView.setLayoutParams(lp);
                 retroView.requestLayout();
+            }
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void setScreenLayout(PluginCall call) {
+        String rawLayout = call.getString("layout", "top-bottom");
+        String layout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
+
+        getActivity().runOnUiThread(() -> {
+            if (retroView != null && isRunning) {
+                try {
+                    retroView.updateVariables(
+                        new Variable("melonds_screen_layout1", layout, null),
+                        new Variable("melonds_hybrid_ratio", "3", null),
+                        new Variable("melonds_hybrid_small_screen", "bottom", null)
+                    );
+                    retroView.requestLayout();
+                } catch (Throwable t) {
+                    Log.w(TAG, "setScreenLayout error", t);
+                }
             }
             call.resolve();
         });

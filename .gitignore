@@ -1,4 +1,5 @@
 node_modules
+dist
 *:Zone.Identifier
 idk.md
 .impeccable/
@@ -6,3 +7,32 @@ graphify-out/
 SESSION_EXPORT.md
 signing/
 .env
+*.apk
+*.aab
+*.keystore
+*.jks
+*.log
+.DS_Store
+CHANGES.md
+MIGRATION_HANDOFF.md
+plans/
+
+# Phone / local user folders (never track in repo)
+roms/
+saves/
+backups/
+Download/
+Downloads/
+DCIM/
+Pictures/
+Music/
+Movies/
+Documents/
+
+# Android generated outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/app/release/
+android/capacitor-cordova-android-plugins/
+android/app/src/main/assets/public/

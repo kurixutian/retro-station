@@ -241,6 +241,31 @@ async function uploadDriveBinaryMultipart(
   };
 }
 
+export const RESUMABLE_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB (multiple of Drive's 256 KB granularity)
+
+export interface ResumableChunkRange {
+  start: number;
+  end: number;
+  contentRange: string;
+}
+
+export function buildResumableChunkRanges(
+  totalSize: number,
+  chunkSize: number = RESUMABLE_CHUNK_BYTES
+): ResumableChunkRange[] {
+  if (totalSize <= 0 || chunkSize <= 0) return [];
+  const ranges: ResumableChunkRange[] = [];
+  for (let start = 0; start < totalSize; start += chunkSize) {
+    const end = Math.min(totalSize - 1, start + chunkSize - 1);
+    ranges.push({
+      start,
+      end,
+      contentRange: `bytes ${start}-${end}/${totalSize}`,
+    });
+  }
+  return ranges;
+}
+
 async function uploadDriveBinaryResumable(
   token: string,
   filename: string,
@@ -278,25 +303,36 @@ async function uploadDriveBinaryResumable(
   const uploadUrl = initRes.headers.get('Location') || initRes.headers.get('location') || '';
   if (!uploadUrl) throw new Error('ROM upload session missing URL');
 
-  const res = await fetch(uploadUrl, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': mimeType,
-      'Content-Range': `bytes 0-${totalSize - 1}/${totalSize}`,
-    },
-    body: blob,
-  });
+  const ranges = buildResumableChunkRanges(totalSize, RESUMABLE_CHUNK_BYTES);
+  for (let i = 0; i < ranges.length; i++) {
+    const { start, end, contentRange } = ranges[i];
+    const chunk = blob.slice(start, end + 1);
+    const res = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': mimeType,
+        'Content-Range': contentRange,
+      },
+      body: chunk,
+    });
 
-  if (res.status === 200 || res.status === 201) {
-    const body = await res.json().catch(() => ({} as any));
-    return {
-      id: body?.id || existingFileId || filename,
-      updatedAt: Date.parse(body?.modifiedTime) || Date.now(),
-    };
+    if (res.status === 200 || res.status === 201) {
+      const body = await res.json().catch(() => ({} as any));
+      return {
+        id: body?.id || existingFileId || filename,
+        updatedAt: Date.parse(body?.modifiedTime) || Date.now(),
+      };
+    }
+
+    if (res.status === 308 && i < ranges.length - 1) {
+      continue;
+    }
+
+    const txt = await res.text().catch(() => '');
+    throw new Error(`ROM upload failed (HTTP ${res.status}): ${txt.slice(0, 120)}`);
   }
 
-  const txt = await res.text().catch(() => '');
-  throw new Error(`ROM upload failed (HTTP ${res.status}): ${txt.slice(0, 120)}`);
+  throw new Error('ROM upload ended without completion');
 }
 
 export async function uploadDriveBinary(
@@ -314,7 +350,7 @@ export async function uploadDriveBinary(
       : new Blob([part], { type: mimeType });
   if (blob.size <= 0) throw new Error('No ROM data to upload');
 
-  if (blob.size <= 5 * 1024 * 1024) {
+  if (blob.size <= RESUMABLE_CHUNK_BYTES) {
     return await uploadDriveBinaryMultipart(token, filename, blob, existingFileId);
   }
   return await uploadDriveBinaryResumable(token, filename, blob, existingFileId);
