@@ -83,6 +83,8 @@ import { useGamepadInput } from './hooks/useGamepadInput';
 
 const APP_VERSION = '1.3.0';
 const RELEASES_API_URL = 'https://api.github.com/repos/kurixutian/retro-station/releases/latest';
+const TAGS_API_URL = 'https://api.github.com/repos/kurixutian/retro-station/tags?per_page=10';
+const UPDATE_CHECK_COOLDOWN_MS = 60 * 60 * 1000;
 const INITIAL_GAMES: Game[] = [];
 
 function isNewerSemver(remoteTag: string, currentVersion: string): boolean {
@@ -850,6 +852,8 @@ export default function App() {
   const [rendererDiags, setRendererDiags] = useState<RendererDiagnosticsSnapshot | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [toastActionUrl, setToastActionUrl] = useState<string | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<{ tag: string; url: string } | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const keysRef = useRef<Record<string, boolean>>({
     up: false,
@@ -927,27 +931,88 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toastMessage, toastActionUrl]);
 
-  useEffect(() => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    try {
-      if (sessionStorage.getItem('retro_update_checked') === '1') return;
-      sessionStorage.setItem('retro_update_checked', '1');
-    } catch {}
-    let cancelled = false;
-    fetch(RELEASES_API_URL, { headers: { Accept: 'application/vnd.github+json' } })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled || !data?.tag_name) return;
-        if (isNewerSemver(String(data.tag_name), APP_VERSION)) {
-          const url = typeof data.html_url === 'string'
-            ? data.html_url
-            : 'https://github.com/kurixutian/retro-station/releases/latest';
-          showToast(`Update ${data.tag_name} available — tap to view`, url);
+  const checkForUpdates = useCallback(
+    async (manual = false) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (manual) showToast('Offline — unable to check for updates');
+        return;
+      }
+      if (!manual) {
+        try {
+          const last = Number(localStorage.getItem('retro_update_checked_at') || '0');
+          if (Date.now() - last < UPDATE_CHECK_COOLDOWN_MS) return;
+          localStorage.setItem('retro_update_checked_at', String(Date.now()));
+        } catch {}
+      } else {
+        setCheckingUpdate(true);
+      }
+
+      try {
+        let bestTag: string | null = null;
+        let bestUrl = 'https://github.com/kurixutian/retro-station/releases/latest';
+
+        const relRes = await fetch(RELEASES_API_URL, {
+          headers: { Accept: 'application/vnd.github+json' },
+          cache: 'no-store',
+        });
+        if (relRes.ok) {
+          const relData = await relRes.json();
+          if (relData?.tag_name && isNewerSemver(String(relData.tag_name), APP_VERSION)) {
+            bestTag = String(relData.tag_name);
+            if (typeof relData.html_url === 'string') bestUrl = relData.html_url;
+          }
         }
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [showToast]);
+
+        if (!bestTag) {
+          const tagsRes = await fetch(TAGS_API_URL, {
+            headers: { Accept: 'application/vnd.github+json' },
+            cache: 'no-store',
+          });
+          if (tagsRes.ok) {
+            const tagsData = await tagsRes.json();
+            if (Array.isArray(tagsData)) {
+              for (const t of tagsData) {
+                const name = String(t?.name || '');
+                if (isNewerSemver(name, bestTag || APP_VERSION)) {
+                  bestTag = name;
+                  bestUrl = `https://github.com/kurixutian/retro-station/releases/tag/${encodeURIComponent(name)}`;
+                }
+              }
+            }
+          } else if (!relRes.ok && manual) {
+            showToast('Unable to check for updates right now');
+            return;
+          }
+        }
+
+        if (bestTag) {
+          setAvailableUpdate({ tag: bestTag, url: bestUrl });
+          showToast(`Update ${bestTag} available — tap to view`, bestUrl);
+        } else {
+          setAvailableUpdate(null);
+          if (manual) {
+            showToast(`You're on the latest version (v${APP_VERSION})`);
+          }
+        }
+      } catch {
+        if (manual) showToast('Unable to check for updates right now');
+      } finally {
+        if (manual) setCheckingUpdate(false);
+      }
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    checkForUpdates(false);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        checkForUpdates(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [checkForUpdates]);
 
   const applyTheme = (id: string) => {
     setThemeId(id);
@@ -2487,6 +2552,10 @@ export default function App() {
         onOpenCloudSync={() => setCloudModalOpen(true)}
         onOpenControls={() => setControlsModalOpen(true)}
         rendererDiagnostics={rendererDiags}
+        appVersion={APP_VERSION}
+        availableUpdate={availableUpdate}
+        checkingUpdate={checkingUpdate}
+        onCheckForUpdates={() => checkForUpdates(true)}
       />
 
       {/* MODAL 3: CLOUD SAVE VAULT (SYNC CODE) */}

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Sliders, X, Tv, Check, Vibrate, Cloud, ChevronRight, ChevronLeft, Sparkles, Gamepad2, Coffee, Move, RotateCcw, Layers, Box, Activity } from 'lucide-react';
+import { Sliders, X, Tv, Check, Vibrate, Cloud, ChevronRight, ChevronLeft, Sparkles, Gamepad2, Coffee, Move, RotateCcw, Layers, Box, Activity, RefreshCw } from 'lucide-react';
 import { COLOR_PROFILES } from '../../constants/shaders';
 import { THEMES } from '../../constants/themes';
 import {
@@ -43,6 +43,10 @@ interface SettingsModalProps {
   onOpenControls?: () => void;
   /** Live local-only renderer telemetry (only populated while in-game). */
   rendererDiagnostics?: RendererDiagnosticsSnapshot | null;
+  appVersion?: string;
+  availableUpdate?: { tag: string; url: string } | null;
+  checkingUpdate?: boolean;
+  onCheckForUpdates?: () => void;
 }
 
 type SettingsPanel = 'menu' | 'display' | 'controls';
@@ -69,6 +73,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenCloudSync,
   onOpenControls,
   rendererDiagnostics = null,
+  appVersion = '1.3.0',
+  availableUpdate = null,
+  checkingUpdate = false,
+  onCheckForUpdates,
 }) => {
   const [activePanel, setActivePanel] = useState<SettingsPanel>('menu');
   const isNds = Boolean(activeGame && (isNdsCore(activeGame.core) || activeGame.shortSystem === 'NDS'));
@@ -1232,9 +1240,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          {/* Support / Buy Me a Coffee Footer Banner (Main Menu only) */}
+          {/* Check for Updates + Support / Buy Me a Coffee Footer Banners (Main Menu only) */}
           {activePanel === 'menu' && (
-            <a
+            <>
+              {onCheckForUpdates && (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={() => {
+                      haptics.selection();
+                      onCheckForUpdates();
+                    }}
+                    className={`w-full p-3.5 rounded-2xl border flex items-center justify-between gap-3 tactile-btn transition ${
+                      availableUpdate
+                        ? 'accent-surface'
+                        : theme.isLight
+                          ? 'bg-stone-200/80 hover:bg-stone-200 border-stone-300 text-zinc-900'
+                          : 'bg-zinc-900/70 hover:bg-zinc-900 border-zinc-800 text-zinc-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 accent-surface ${theme.accentText}`}>
+                        <RefreshCw className={`w-4 h-4 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                      </div>
+                      <div className="text-left">
+                        <div className={`text-xs font-extrabold ${theme.isLight ? 'text-[#121214]' : 'text-white'}`}>
+                          {checkingUpdate
+                            ? 'Checking for Updates...'
+                            : availableUpdate
+                              ? `Update ${availableUpdate.tag} Available`
+                              : 'Check for Updates'}
+                        </div>
+                        <div className={`text-[11px] ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`}>
+                          {availableUpdate ? 'Tap below to view release, or tap to re-check' : `Installed: v${appVersion}`}
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className={`w-4 h-4 shrink-0 ${theme.isLight ? 'text-stone-500' : 'text-zinc-500'}`} />
+                  </button>
+                  {availableUpdate && (
+                    <a
+                      href={availableUpdate.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`w-full px-3.5 py-2.5 rounded-xl border flex items-center justify-between text-xs font-bold transition accent-surface ${theme.accentText}`}
+                    >
+                      <span>Download {availableUpdate.tag} Release</span>
+                      <ChevronRight className="w-4 h-4 shrink-0" />
+                    </a>
+                  )}
+                </div>
+              )}
+
+              <a
               href="https://buymeacoffee.com/kurixutian"
               target="_blank"
               rel="noopener noreferrer"
@@ -1261,6 +1320,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               <ChevronRight className={`w-4 h-4 shrink-0 ${theme.isLight ? 'text-amber-600' : 'text-amber-300'}`} />
             </a>
+            </>
           )}
         </div>
     </ModalShell>
