@@ -67,7 +67,7 @@ public class NativeNdsPlugin extends Plugin {
         view.updateVariables(
             new Variable("melonds_screen_layout1", currentScreenLayout, layoutDesc),
             new Variable("melonds_hybrid_ratio", "3", ratioDesc),
-            new Variable("melonds_hybrid_small_screen", "bottom", smallDesc)
+            new Variable("melonds_hybrid_small_screen", "one", smallDesc)
         );
     }
 
@@ -215,7 +215,7 @@ public class NativeNdsPlugin extends Plugin {
                     new Variable("melonds_audio_interpolation", "cosine", null),
                     new Variable("melonds_screen_layout1", screenLayout, null),
                     new Variable("melonds_hybrid_ratio", "3", null),
-                    new Variable("melonds_hybrid_small_screen", "bottom", null)
+                    new Variable("melonds_hybrid_small_screen", "one", null)
                 });
 
                 GLRetroView view = new GLRetroView(getContext(), data);
@@ -270,10 +270,10 @@ public class NativeNdsPlugin extends Plugin {
         int y = call.getInt("y", 0);
         int width = Math.max(1, call.getInt("width", 1));
         int height = Math.max(1, call.getInt("height", 1));
-        String sramBase64 = call.getString("sramBase64");
-        String rawLayout = call.getString("screenLayout", "top-bottom");
-        String screenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
-        currentScreenLayout = screenLayout;
+        if (call.hasOption("screenLayout")) {
+            String rawLayout = call.getString("screenLayout", currentScreenLayout);
+            currentScreenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
+        }
 
         getActivity().runOnUiThread(() -> {
             if (retroView == null) {
