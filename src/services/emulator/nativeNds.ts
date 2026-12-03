@@ -7,14 +7,16 @@ export interface NativeNdsViewport {
   height: number;
 }
 
+export type NativeNdsScreenLayout = 'top-bottom' | 'hybrid-top' | 'hybrid-bottom';
+
 interface NativeNdsPluginInterface {
   hasCachedRom(opts: { gameId: string; expectedSize: number }): Promise<{ exists: boolean; path: string }>;
   beginRomCache(opts: { gameId: string }): Promise<{ sessionId: string }>;
   writeRomChunk(opts: { sessionId: string; base64: string }): Promise<void>;
   finishRomCache(opts: { sessionId: string }): Promise<{ path: string }>;
-  start(opts: { romPath: string; sramBase64?: string; screenLayout?: 'top-bottom' | 'hybrid-top' } & NativeNdsViewport): Promise<{ started: boolean }>;
-  setViewport(opts: NativeNdsViewport): Promise<void>;
-  setScreenLayout(opts: { layout: 'top-bottom' | 'hybrid-top' }): Promise<void>;
+  start(opts: { romPath: string; sramBase64?: string; screenLayout?: NativeNdsScreenLayout } & NativeNdsViewport): Promise<{ started: boolean }>;
+  setViewport(opts: NativeNdsViewport & { screenLayout?: NativeNdsScreenLayout }): Promise<void>;
+  setScreenLayout(opts: { layout: NativeNdsScreenLayout }): Promise<void>;
   sendButton(opts: { button: string; pressed: boolean }): Promise<void>;
   sendTouch(opts: { x: number; y: number; pressed: boolean }): Promise<void>;
   getSram(): Promise<{ base64: string }>;
@@ -58,10 +60,10 @@ export async function ensureNativeNdsRomCached(gameId: string, romUrl: string): 
   return finished.path;
 }
 
-export const startNativeNds = (opts: { romPath: string; sramBase64?: string; screenLayout?: 'top-bottom' | 'hybrid-top' } & NativeNdsViewport) => NativeNds.start(opts);
+export const startNativeNds = (opts: { romPath: string; sramBase64?: string; screenLayout?: NativeNdsScreenLayout } & NativeNdsViewport) => NativeNds.start(opts);
 export const stopNativeNds = () => NativeNds.stop();
-export const setNativeNdsViewport = (opts: NativeNdsViewport) => NativeNds.setViewport(opts);
-export const setNativeNdsScreenLayout = (layout: 'top-bottom' | 'hybrid-top') => NativeNds.setScreenLayout({ layout });
+export const setNativeNdsViewport = (opts: NativeNdsViewport & { screenLayout?: NativeNdsScreenLayout }) => NativeNds.setViewport(opts);
+export const setNativeNdsScreenLayout = (layout: NativeNdsScreenLayout) => NativeNds.setScreenLayout({ layout });
 export const sendNativeNdsButton = (button: string, pressed: boolean) => NativeNds.sendButton({ button, pressed });
 export const sendNativeNdsTouch = (x: number, y: number, pressed: boolean) => NativeNds.sendTouch({ x, y, pressed });
 export const pauseNativeNds = () => NativeNds.pause();

@@ -71,20 +71,39 @@ public class NativeNdsPlugin extends Plugin {
     private volatile boolean isPausedState = false;
     private volatile String currentScreenLayout = "top-bottom";
 
+    private static String normalizeScreenLayout(String raw) {
+        if ("hybrid-top".equals(raw)) return "hybrid-top";
+        if ("hybrid-bottom".equals(raw)) return "hybrid-bottom";
+        return "top-bottom";
+    }
+
+    private static boolean isHybridLayout(String layout) {
+        return "hybrid-top".equals(layout) || "hybrid-bottom".equals(layout);
+    }
+
+    private static boolean isSwappedLayout(String layout) {
+        return "hybrid-bottom".equals(layout);
+    }
+
     private final class NdsSurfaceView extends GLSurfaceView {
         private final NdsRenderer renderer;
 
-        NdsSurfaceView(Context context, String romPath, byte[] initialSram, boolean initialHybrid) {
+        NdsSurfaceView(Context context, String romPath, byte[] initialSram, boolean initialHybrid, boolean initialSwapped) {
             super(context);
             setEGLContextClientVersion(3);
+            setEGLConfigChooser(8, 8, 8, 8, 16, 0);
             setPreserveEGLContextOnPause(true);
-            renderer = new NdsRenderer(romPath, initialSram, initialHybrid);
+            renderer = new NdsRenderer(romPath, initialSram, initialHybrid, initialSwapped);
             setRenderer(renderer);
             setRenderMode(RENDERMODE_CONTINUOUSLY);
         }
 
-        void setHybridMode(boolean hybrid) {
-            queueEvent(() -> renderer.setHybridMode(hybrid));
+        void setHybridMode(boolean hybrid, boolean swapped) {
+            queueEvent(() -> renderer.setHybridMode(hybrid, swapped));
+        }
+
+        boolean isGameLoaded() {
+            return renderer.gameLoaded;
         }
     }
 
@@ -92,6 +111,7 @@ public class NativeNdsPlugin extends Plugin {
         private final String romPath;
         private byte[] initialSram;
         private volatile boolean hybridMode;
+        private volatile boolean hybridSwapped;
         private volatile boolean pendingLayoutSync = false;
         private volatile boolean gameLoaded = false;
 
@@ -110,17 +130,19 @@ public class NativeNdsPlugin extends Plugin {
         private int aUvLoc = -1;
         private int uTexLoc = -1;
 
-        NdsRenderer(String romPath, byte[] initialSram, boolean initialHybrid) {
+        NdsRenderer(String romPath, byte[] initialSram, boolean initialHybrid, boolean initialSwapped) {
             this.romPath = romPath;
             this.initialSram = initialSram;
             this.hybridMode = initialHybrid;
+            this.hybridSwapped = initialSwapped;
         }
 
-        void setHybridMode(boolean hybrid) {
+        void setHybridMode(boolean hybrid, boolean swapped) {
             if (this.hybridMode != hybrid) {
                 this.hybridMode = hybrid;
                 this.pendingLayoutSync = true;
             }
+            this.hybridSwapped = swapped;
         }
 
         @Override
@@ -206,6 +228,11 @@ public class NativeNdsPlugin extends Plugin {
         private void blitHybridScreens() {
             if (blitProgram == 0 || copyTex == 0 || coreW <= 0 || coreH <= 0) return;
 
+            boolean resized = (copyTexW != coreW || copyTexH != coreH);
+            if (resized) {
+                while (GLES20.glGetError() != GLES20.GL_NO_ERROR) {}
+            }
+
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
             GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
             GLES20.glDisable(GLES20.GL_DEPTH_TEST);
@@ -214,15 +241,15 @@ public class NativeNdsPlugin extends Plugin {
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, copyTex);
-            if (copyTexW != coreW || copyTexH != coreH) {
+            if (resized) {
                 GLES20.glTexImage2D(
                     GLES20.GL_TEXTURE_2D,
                     0,
-                    GLES20.GL_RGBA,
+                    GLES20.GL_RGB,
                     coreW,
                     coreH,
                     0,
-                    GLES20.GL_RGBA,
+                    GLES20.GL_RGB,
                     GLES20.GL_UNSIGNED_BYTE,
                     null
                 );
@@ -238,9 +265,14 @@ public class NativeNdsPlugin extends Plugin {
             GLES20.glUseProgram(blitProgram);
             GLES20.glUniform1i(uTexLoc, 0);
             GLES30.glBindVertexArray(quadVao);
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 12);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, hybridSwapped ? 12 : 0, 12);
+            if (resized) {
+                int err = GLES20.glGetError();
+                Log.i(TAG, "Hybrid blit active view=" + viewW + "x" + viewH + " core=" + coreW + "x" + coreH + " glErr=" + err);
+            }
             GLES30.glBindVertexArray(0);
             GLES20.glUseProgram(0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
         }
 
         private void resetBlitResources() {
@@ -266,7 +298,7 @@ public class NativeNdsPlugin extends Plugin {
                 "varying vec2 vUv;\n" +
                 "uniform sampler2D uTex;\n" +
                 "void main() {\n" +
-                "  gl_FragColor = texture2D(uTex, vUv);\n" +
+                "  gl_FragColor = vec4(texture2D(uTex, vUv).rgb, 1.0);\n" +
                 "}\n";
 
             int vs = compileShader(GLES20.GL_VERTEX_SHADER, vsSrc);
@@ -300,6 +332,7 @@ public class NativeNdsPlugin extends Plugin {
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
 
             float[] verts = new float[] {
+                // Normal (offset 0, 12 verts):
                 // Quad 1: Big left 75% (Top DS screen -> GL top half v: 0.5..1.0)
                 -1.0f,  1.0f, 0.0f, 1.0f,
                  0.5f,  1.0f, 1.0f, 1.0f,
@@ -314,6 +347,21 @@ public class NativeNdsPlugin extends Plugin {
                  0.5f,  1.0f / 3f, 0.0f, 0.0f,
                  1.0f,  1.0f,      1.0f, 0.5f,
                  1.0f,  1.0f / 3f, 1.0f, 0.0f,
+                // Swapped (offset 12, 12 verts):
+                // Quad 1: Big left 75% (Bottom DS touch screen -> GL bottom half v: 0.0..0.5)
+                -1.0f,  1.0f, 0.0f, 0.5f,
+                 0.5f,  1.0f, 1.0f, 0.5f,
+                -1.0f, -1.0f, 0.0f, 0.0f,
+                -1.0f, -1.0f, 0.0f, 0.0f,
+                 0.5f,  1.0f, 1.0f, 0.5f,
+                 0.5f, -1.0f, 1.0f, 0.0f,
+                // Quad 2: Small top-right 25% x 33.33% (Top DS screen -> GL top half v: 0.5..1.0)
+                 0.5f,  1.0f,      0.0f, 1.0f,
+                 1.0f,  1.0f,      1.0f, 1.0f,
+                 0.5f,  1.0f / 3f, 0.0f, 0.5f,
+                 0.5f,  1.0f / 3f, 0.0f, 0.5f,
+                 1.0f,  1.0f,      1.0f, 1.0f,
+                 1.0f,  1.0f / 3f, 1.0f, 0.5f,
             };
             FloatBuffer fb = ByteBuffer.allocateDirect(verts.length * 4)
                 .order(ByteOrder.nativeOrder())
@@ -342,6 +390,11 @@ public class NativeNdsPlugin extends Plugin {
             int s = GLES20.glCreateShader(type);
             GLES20.glShaderSource(s, src);
             GLES20.glCompileShader(s);
+            int[] compiled = new int[1];
+            GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, compiled, 0);
+            if (compiled[0] == 0) {
+                Log.e(TAG, "Blit shader compile failed (" + type + "): " + GLES20.glGetShaderInfoLog(s));
+            }
             return s;
         }
     }
@@ -367,6 +420,9 @@ public class NativeNdsPlugin extends Plugin {
                     String k = v.getKey() != null ? v.getKey().toLowerCase() : "";
                     if ((k.contains("jit") && k.contains("enable")) && !"enabled".equalsIgnoreCase(v.getValue())) {
                         LibretroDroid.updateVariable(new Variable(v.getKey(), "enabled", v.getDescription()));
+                    }
+                    if ("melonds_jit_fast_memory".equals(v.getKey()) && !"disabled".equalsIgnoreCase(v.getValue())) {
+                        LibretroDroid.updateVariable(new Variable(v.getKey(), "disabled", v.getDescription()));
                     }
                     if ("melonds_screen_layout1".equals(v.getKey()) && !"top-bottom".equals(v.getValue())) {
                         LibretroDroid.updateVariable(new Variable(v.getKey(), "top-bottom", v.getDescription()));
@@ -475,8 +531,9 @@ public class NativeNdsPlugin extends Plugin {
         int height = Math.max(1, call.getInt("height", 1));
         String sramBase64 = call.getString("sramBase64");
         String rawLayout = call.getString("screenLayout", "top-bottom");
-        currentScreenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
-        boolean initialHybrid = "hybrid-top".equals(currentScreenLayout);
+        currentScreenLayout = normalizeScreenLayout(rawLayout);
+        boolean initialHybrid = isHybridLayout(currentScreenLayout);
+        boolean initialSwapped = isSwappedLayout(currentScreenLayout);
 
         getActivity().runOnUiThread(() -> {
             try {
@@ -507,7 +564,7 @@ public class NativeNdsPlugin extends Plugin {
                     new Variable("melonds_jit_enable", "enabled", null),
                     new Variable("melonds_jit_branch_optimisations", "enabled", null),
                     new Variable("melonds_jit_literal_optimisations", "enabled", null),
-                    new Variable("melonds_jit_fast_memory", "enabled", null),
+                    new Variable("melonds_jit_fast_memory", "disabled", null),
                     new Variable("melonds_boot_mode", "direct", null),
                     new Variable("melonds_render_mode", "opengl", null),
                     new Variable("melonds_opengl_resolution", "2", null),
@@ -553,7 +610,7 @@ public class NativeNdsPlugin extends Plugin {
                 isPausedState = false;
                 isRunning = true;
 
-                NdsSurfaceView view = new NdsSurfaceView(getContext(), romPath, sramBytes, initialHybrid);
+                NdsSurfaceView view = new NdsSurfaceView(getContext(), romPath, sramBytes, initialHybrid, initialSwapped);
                 WebView webView = getBridge().getWebView();
                 ViewGroup parent = (ViewGroup) webView.getParent();
                 FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, height);
@@ -585,15 +642,21 @@ public class NativeNdsPlugin extends Plugin {
         int y = call.getInt("y", 0);
         int width = Math.max(1, call.getInt("width", 1));
         int height = Math.max(1, call.getInt("height", 1));
-        if (call.hasOption("screenLayout")) {
+        final boolean hasScreenLayout = call.hasOption("screenLayout");
+        if (hasScreenLayout) {
             String rawLayout = call.getString("screenLayout", currentScreenLayout);
-            currentScreenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
+            currentScreenLayout = normalizeScreenLayout(rawLayout);
         }
+        final boolean hybrid = isHybridLayout(currentScreenLayout);
+        final boolean swapped = isSwappedLayout(currentScreenLayout);
 
         getActivity().runOnUiThread(() -> {
             if (retroView == null) {
                 call.resolve();
                 return;
+            }
+            if (hasScreenLayout && isRunning) {
+                retroView.setHybridMode(hybrid, swapped);
             }
             ViewGroup.LayoutParams rawLp = retroView.getLayoutParams();
             if (rawLp instanceof ViewGroup.MarginLayoutParams) {
@@ -612,12 +675,13 @@ public class NativeNdsPlugin extends Plugin {
     @PluginMethod
     public void setScreenLayout(PluginCall call) {
         String rawLayout = call.getString("layout", "top-bottom");
-        currentScreenLayout = "hybrid-top".equals(rawLayout) ? "hybrid-top" : "top-bottom";
-        boolean hybrid = "hybrid-top".equals(currentScreenLayout);
+        currentScreenLayout = normalizeScreenLayout(rawLayout);
+        boolean hybrid = isHybridLayout(currentScreenLayout);
+        boolean swapped = isSwappedLayout(currentScreenLayout);
 
         getActivity().runOnUiThread(() -> {
             if (retroView != null && isRunning) {
-                retroView.setHybridMode(hybrid);
+                retroView.setHybridMode(hybrid, swapped);
             }
             call.resolve();
         });
@@ -661,8 +725,10 @@ public class NativeNdsPlugin extends Plugin {
                 isPausedState = true;
                 try {
                     retroView.onPause();
-                    synchronized (coreLock) {
-                        LibretroDroid.pause();
+                    if (retroView.isGameLoaded()) {
+                        synchronized (coreLock) {
+                            LibretroDroid.pause();
+                        }
                     }
                 } catch (Throwable t) {
                     Log.w(TAG, "pause error", t);
@@ -678,8 +744,10 @@ public class NativeNdsPlugin extends Plugin {
             if (retroView != null && isRunning && isPausedState) {
                 isPausedState = false;
                 try {
-                    synchronized (coreLock) {
-                        LibretroDroid.resume();
+                    if (retroView.isGameLoaded()) {
+                        synchronized (coreLock) {
+                            LibretroDroid.resume();
+                        }
                     }
                     retroView.onResume();
                 } catch (Throwable t) {

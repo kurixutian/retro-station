@@ -31,6 +31,7 @@ import {
   Tv,
   Move,
   Sparkles,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { Game, Theme, PadLayout, PadGroupId, SaveSlot } from '../../types';
 import { coreRatio, getGameDisplayTitle, EJS_CORES, isNdsCore } from '../../constants/cores';
@@ -269,7 +270,9 @@ export const InGameView: React.FC<InGameViewProps> = ({
         await startNativeNds({
           romPath,
           sramBase64: initialNativeSramBase64,
-          screenLayout: isLandscapeRef.current ? 'hybrid-top' : 'top-bottom',
+          screenLayout: isLandscapeRef.current
+            ? (ndsLandscapeSwappedRef.current ? 'hybrid-bottom' : 'hybrid-top')
+            : 'top-bottom',
           ...rect,
         });
         if (cancelled) return;
@@ -653,10 +656,32 @@ export const InGameView: React.FC<InGameViewProps> = ({
   const isLandscapeRef = React.useRef(isLandscape);
   isLandscapeRef.current = isLandscape;
   const isNdsHybridLandscape = isNds && isLandscape;
+  const [ndsLandscapeSwapped, setNdsLandscapeSwapped] = React.useState(false);
+  const ndsLandscapeSwappedRef = React.useRef(ndsLandscapeSwapped);
+  ndsLandscapeSwappedRef.current = ndsLandscapeSwapped;
+  const isNdsHybridSwapped = isNdsHybridLandscape && ndsLandscapeSwapped;
+
+  const releaseActiveNdsTouch = React.useCallback(() => {
+    if (!ndsTouchActiveRef.current) return;
+    ndsTouchActiveRef.current = false;
+    if (useNativeNds) {
+      sendNativeNdsTouch(-1, -1, false).catch(() => {});
+    } else if (useWasmMelonNds) {
+      sendWasmMelonNdsBottomTouch(0, 0, false);
+    }
+  }, [useNativeNds, useWasmMelonNds]);
+
+  React.useEffect(() => {
+    if (!isLandscape) {
+      releaseActiveNdsTouch();
+    }
+  }, [isLandscape, releaseActiveNdsTouch]);
 
   React.useEffect(() => {
     if (!useNativeNds || !nativeReady) return;
-    setNativeNdsScreenLayout(isLandscape ? 'hybrid-top' : 'top-bottom').catch(() => {});
+    setNativeNdsScreenLayout(
+      isLandscape ? (ndsLandscapeSwapped ? 'hybrid-bottom' : 'hybrid-top') : 'top-bottom'
+    ).catch(() => {});
     const raf = requestAnimationFrame(() => {
       const rect = getNdsViewportRect();
       if (rect) setNativeNdsViewport(rect).catch(() => {});
@@ -669,12 +694,14 @@ export const InGameView: React.FC<InGameViewProps> = ({
       cancelAnimationFrame(raf);
       window.clearTimeout(timer);
     };
-  }, [useNativeNds, nativeReady, isLandscape, getNdsViewportRect]);
+  }, [useNativeNds, nativeReady, isLandscape, ndsLandscapeSwapped, getNdsViewportRect]);
 
   React.useEffect(() => {
     if (!useWasmMelonNds || !wasmReady) return;
-    setWasmMelonNdsLayout(isLandscape ? 'hybrid' : 'portrait');
-  }, [useWasmMelonNds, wasmReady, isLandscape]);
+    setWasmMelonNdsLayout(
+      isLandscape ? (ndsLandscapeSwapped ? 'hybrid-swapped' : 'hybrid') : 'portrait'
+    );
+  }, [useWasmMelonNds, wasmReady, isLandscape, ndsLandscapeSwapped]);
 
   React.useEffect(() => {
     const mq = window.matchMedia('(orientation: landscape)');
@@ -1241,7 +1268,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
       className={`flex items-center justify-center ${
         compact
           ? isNdsHybridLandscape
-            ? 'gap-2.5'
+            ? 'gap-1.5'
             : isNds
             ? 'gap-[56px]'
             : 'gap-[72px]'
@@ -1273,7 +1300,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
         className={`relative flex items-center justify-center gap-1 ${
           compact
             ? isNdsHybridLandscape
-              ? 'h-[28px] min-w-[54px] px-2.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-1'
+              ? 'h-[28px] min-w-[44px] px-2 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-1'
               : 'h-[28px] min-w-[92px] px-3.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-2'
             : 'py-1 px-1.5 min-h-[30px] rounded-lg text-[9px] font-bold'
         } border transition-transform duration-75 active:scale-95 touch-none select-none tactile-btn ${
@@ -1373,7 +1400,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
         className={`relative flex items-center justify-center gap-1 ${
           compact
             ? isNdsHybridLandscape
-              ? 'h-[28px] min-w-[54px] px-2.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-1'
+              ? 'h-[28px] min-w-[48px] px-2 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-1'
               : 'h-[28px] min-w-[92px] px-3.5 rounded-md before:content-[\'\'] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-2'
             : 'py-1 px-1.5 min-h-[30px] rounded-lg text-[9px] font-bold'
         } border transition-transform duration-75 active:scale-95 touch-none select-none tactile-btn ${
@@ -1390,6 +1417,36 @@ export const InGameView: React.FC<InGameViewProps> = ({
         <FastForward className={compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
         <span className={compact ? 'text-[11px] font-mono font-black' : ''}>{isFastForward ? `${ffSpeed}x` : '1x'}</span>
       </button>
+
+      {/* NDS Landscape Hybrid: Swap Top / Bottom Screens */}
+      {compact && isNdsHybridLandscape && (
+        <button
+          type="button"
+          aria-label="Swap DS screens"
+          aria-pressed={ndsLandscapeSwapped}
+          onClick={() => {
+            if (customizing) {
+              setSelectedPad('transport');
+              return;
+            }
+            haptics.toggle();
+            releaseActiveNdsTouch();
+            setNdsLandscapeSwapped((s) => !s);
+          }}
+          className={`relative flex items-center justify-center h-[28px] min-w-[36px] px-2 rounded-md before:content-[''] before:absolute before:-top-4 before:-bottom-4 before:-inset-x-1 border transition-transform duration-75 active:scale-95 touch-none select-none tactile-btn ${
+            ndsLandscapeSwapped
+              ? 'accent-solid shadow-lg'
+              : hasHardwareSkin
+                ? 'nds-transport-btn text-zinc-200'
+                : shaders.amoled
+                  ? 'bg-black text-zinc-200 border-zinc-800 hover:bg-zinc-900'
+                  : 'bg-zinc-950/80 text-zinc-200 border-white/10 hover:bg-zinc-900'
+          }`}
+          title={ndsLandscapeSwapped ? 'Restore DS screens' : 'Swap DS screens'}
+        >
+          <ArrowLeftRight className="w-3 h-3" />
+        </button>
+      )}
     </div>
   );
 
@@ -2600,24 +2657,32 @@ export const InGameView: React.FC<InGameViewProps> = ({
               {/* NDS Hybrid Landscape: Big primary screen bezel + small top-right touch screen + dark shell mask */}
               {isNdsHybridLandscape && (
                 <>
-                  {/* Big 4:3 Top Screen sharp recessed bezel + emerald glow */}
+                  {/* Big 4:3 Primary Screen sharp recessed bezel + touch hit-target when swapped */}
                   <div
-                    className="absolute top-0 left-0 h-full pointer-events-none z-10 nds-recessed-bezel border-2 border-zinc-800/95"
+                    className={`absolute top-0 left-0 h-full nds-recessed-bezel border-2 border-zinc-800/95 ${
+                      isNdsHybridSwapped ? 'pointer-events-auto touch-none select-none z-20' : 'pointer-events-none z-10'
+                    }`}
                     style={{
                       width: '75%',
                       boxShadow: !shaders.edgeToEdge && !shaders.amoled
                         ? `inset 0 2px 6px rgba(0,0,0,0.9), inset 0 0 0 2px #0d0e10, 0 0 24px ${theme.hex}2b`
                         : undefined,
                     }}
+                    onPointerDown={isNdsHybridSwapped ? (e) => handleNdsHybridBottomPointer(e, 'down') : undefined}
+                    onPointerMove={isNdsHybridSwapped ? (e) => handleNdsHybridBottomPointer(e, 'move') : undefined}
+                    onPointerUp={isNdsHybridSwapped ? (e) => handleNdsHybridBottomPointer(e, 'up') : undefined}
+                    onPointerCancel={isNdsHybridSwapped ? (e) => handleNdsHybridBottomPointer(e, 'up') : undefined}
                   />
-                  {/* Small Top-Right Bottom DS Screen crisp recessed bezel + strict touch hit-target */}
+                  {/* Small Top-Right Secondary Screen crisp recessed bezel + touch hit-target when not swapped */}
                   <div
-                    className="absolute top-0 pointer-events-auto touch-none select-none z-20 nds-recessed-bezel border-2 border-zinc-800/95"
+                    className={`absolute top-0 nds-recessed-bezel border-2 border-zinc-800/95 ${
+                      isNdsHybridSwapped ? 'pointer-events-none z-10' : 'pointer-events-auto touch-none select-none z-20'
+                    }`}
                     style={{ left: '75%', width: '25%', height: '33.3333%' }}
-                    onPointerDown={(e) => handleNdsHybridBottomPointer(e, 'down')}
-                    onPointerMove={(e) => handleNdsHybridBottomPointer(e, 'move')}
-                    onPointerUp={(e) => handleNdsHybridBottomPointer(e, 'up')}
-                    onPointerCancel={(e) => handleNdsHybridBottomPointer(e, 'up')}
+                    onPointerDown={isNdsHybridSwapped ? undefined : (e) => handleNdsHybridBottomPointer(e, 'down')}
+                    onPointerMove={isNdsHybridSwapped ? undefined : (e) => handleNdsHybridBottomPointer(e, 'move')}
+                    onPointerUp={isNdsHybridSwapped ? undefined : (e) => handleNdsHybridBottomPointer(e, 'up')}
+                    onPointerCancel={isNdsHybridSwapped ? undefined : (e) => handleNdsHybridBottomPointer(e, 'up')}
                   />
                   {/* Matte Dark Tactile Shell mask covering unused bottom-right 25% x 66.7% + speaker grille */}
                   <div

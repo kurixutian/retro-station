@@ -7,7 +7,7 @@ const HYBRID_HEIGHT = 576;
 const MELON_STATE_MAJOR = 14;
 const AUDIO_MAX_FRAMES = 4096;
 
-export type WasmMelonNdsLayout = 'portrait' | 'hybrid';
+export type WasmMelonNdsLayout = 'portrait' | 'hybrid' | 'hybrid-swapped';
 
 const KEY_BIT_MAP: Record<string, number> = {
   actionA: 0,
@@ -271,6 +271,23 @@ const HYBRID_VERTS = new Float32Array([
    1.0,  1 / 3,   1, 1.0,
 ]);
 
+const HYBRID_SWAPPED_VERTS = new Float32Array([
+  // Big left 4:3 bottom screen (x: -1..0.5, y: -1..1, v: 0.5..1.0)
+  -1.0,  1.0, 0, 0.5,
+   0.5,  1.0, 1, 0.5,
+  -1.0, -1.0, 0, 1.0,
+  -1.0, -1.0, 0, 1.0,
+   0.5,  1.0, 1, 0.5,
+   0.5, -1.0, 1, 1.0,
+  // Small top-right 4:3 top screen (x: 0.5..1.0, y: 1/3..1.0, v: 0..0.5)
+   0.5,  1.0,     0, 0.0,
+   1.0,  1.0,     1, 0.0,
+   0.5,  1 / 3,   0, 0.5,
+   0.5,  1 / 3,   0, 0.5,
+   1.0,  1.0,     1, 0.0,
+   1.0,  1 / 3,   1, 0.5,
+]);
+
 function createGlBlitter(canvas: HTMLCanvasElement): GlBlitter | null {
   const gl = canvas.getContext('webgl2', {
     alpha: false,
@@ -373,17 +390,23 @@ void main() {
 
 function applyCanvasLayout(s: MelonSession, layout: WasmMelonNdsLayout): void {
   s.layout = layout;
-  const targetW = layout === 'hybrid' ? HYBRID_WIDTH : DS_WIDTH;
-  const targetH = layout === 'hybrid' ? HYBRID_HEIGHT : DS_HEIGHT;
+  const isHybrid = layout === 'hybrid' || layout === 'hybrid-swapped';
+  const targetW = isHybrid ? HYBRID_WIDTH : DS_WIDTH;
+  const targetH = isHybrid ? HYBRID_HEIGHT : DS_HEIGHT;
   if (s.canvas.width !== targetW) s.canvas.width = targetW;
   if (s.canvas.height !== targetH) s.canvas.height = targetH;
 
   if (s.glBlitter) {
     const { gl, vbo } = s.glBlitter;
-    const verts = layout === 'hybrid' ? HYBRID_VERTS : PORTRAIT_VERTS;
+    const verts =
+      layout === 'hybrid-swapped'
+        ? HYBRID_SWAPPED_VERTS
+        : layout === 'hybrid'
+          ? HYBRID_VERTS
+          : PORTRAIT_VERTS;
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
-    s.glBlitter.vertexCount = layout === 'hybrid' ? 12 : 6;
+    s.glBlitter.vertexCount = isHybrid ? 12 : 6;
     gl.viewport(0, 0, targetW, targetH);
     gl.clear(gl.COLOR_BUFFER_BIT);
   } else if (s.ctx2d) {
@@ -414,13 +437,14 @@ function drawFrame(s: MelonSession): void {
 
   if (s.ctx2d && s.imageData) {
     s.imageData.data.set(frameBytes);
-    if (s.layout === 'hybrid' && s.offscreen2d && s.offscreenCtx2d) {
+    if ((s.layout === 'hybrid' || s.layout === 'hybrid-swapped') && s.offscreen2d && s.offscreenCtx2d) {
+      const swapped = s.layout === 'hybrid-swapped';
       s.offscreenCtx2d.putImageData(s.imageData, 0, 0);
       s.ctx2d.imageSmoothingEnabled = false;
       s.ctx2d.fillStyle = '#000000';
       s.ctx2d.fillRect(0, 0, HYBRID_WIDTH, HYBRID_HEIGHT);
-      s.ctx2d.drawImage(s.offscreen2d, 0, 0, DS_WIDTH, DS_HALF_HEIGHT, 0, 0, 768, HYBRID_HEIGHT);
-      s.ctx2d.drawImage(s.offscreen2d, 0, DS_HALF_HEIGHT, DS_WIDTH, DS_HALF_HEIGHT, 768, 0, 256, 192);
+      s.ctx2d.drawImage(s.offscreen2d, 0, swapped ? DS_HALF_HEIGHT : 0, DS_WIDTH, DS_HALF_HEIGHT, 0, 0, 768, HYBRID_HEIGHT);
+      s.ctx2d.drawImage(s.offscreen2d, 0, swapped ? 0 : DS_HALF_HEIGHT, DS_WIDTH, DS_HALF_HEIGHT, 768, 0, 256, 192);
     } else {
       s.ctx2d.putImageData(s.imageData, 0, 0);
     }
@@ -477,8 +501,9 @@ export async function startWasmMelonNds(opts: StartWasmMelonNdsOpts): Promise<vo
     muted = false,
     layout = 'portrait',
   } = opts;
-  canvas.width = layout === 'hybrid' ? HYBRID_WIDTH : DS_WIDTH;
-  canvas.height = layout === 'hybrid' ? HYBRID_HEIGHT : DS_HEIGHT;
+  const isHybridInit = layout === 'hybrid' || layout === 'hybrid-swapped';
+  canvas.width = isHybridInit ? HYBRID_WIDTH : DS_WIDTH;
+  canvas.height = isHybridInit ? HYBRID_HEIGHT : DS_HEIGHT;
 
   const glBlitter = createGlBlitter(canvas);
   let ctx2d: CanvasRenderingContext2D | null = null;
@@ -660,6 +685,14 @@ export function sendWasmMelonNdsTouch(normX: number, normY: number, pressed: boo
       return;
     }
     sendWasmMelonNdsBottomTouch((normX - 0.75) / 0.25, normY * 3, true);
+    return;
+  }
+  if (s.layout === 'hybrid-swapped') {
+    if (normX < 0 || normX > 0.75 || normY < 0 || normY > 1) {
+      s.mod._pilas_set_touch(s.inst, 0, 0, 0);
+      return;
+    }
+    sendWasmMelonNdsBottomTouch(normX / 0.75, normY, true);
     return;
   }
   const x = Math.floor(normX * DS_WIDTH);

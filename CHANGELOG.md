@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.3.3
+- **NDS Landscape Hybrid Fix**: Fixed Nintendo DS landscape hybrid black screen by using an `RGBA_8888` EGL surface and `GL_RGB` blit copy texture in `NativeNdsPlugin`.
+- **NDS Landscape Swap Screens**: Added a **Swap Screens** toggle next to Fast-Forward in NDS landscape hybrid mode (with automatic active-touch release and dynamic touch routing) for both native Android and Web/PWA.
+- **NDS Stability & Memory Fix**: Disabled `melonds_jit_fast_memory` (eliminating `ARMJIT_Memory::SigsegvHandler` double-fault `SIGSEGV` crashes and ~2 GB FastMem memory spikes) and guarded `pause()`/`resume()` on `isGameLoaded()`.
+
 ## v1.3.2
 - **Nintendo DS Hybrid Landscape Layout**: Full-height primary top screen paired with a top-right bottom touch screen, balanced left/right control decks, accurate touch mapping, and seamless portrait-to-landscape switching.
 - **Tactile Matte Hardware Skins**: Pure-CSS matte dark-charcoal handheld shells (with AMOLED Black Mode support), recessed screen bezels, recessed D-pad and button wells, and system-authentic speaker grilles for Nintendo DS, GBA, GBC, GB, and SNES.
