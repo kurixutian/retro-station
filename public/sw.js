@@ -1,4 +1,4 @@
-const CACHE_NAME = 'retro-station-v20';
+const CACHE_NAME = 'retro-station-v21';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
@@ -78,7 +78,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.mode === 'navigate') {
     const ua = event.request.headers.get('user-agent') || '';
     event.respondWith(
-      fetch(event.request)
+      fetch(event.request, { cache: 'no-cache' })
         .then((networkRes) => {
           if (networkRes && networkRes.status === 200) {
             const clone = networkRes.clone();
@@ -121,7 +121,7 @@ self.addEventListener('fetch', (event) => {
     }
 
     event.respondWith(
-      fetch(event.request)
+      fetch(event.request, { cache: 'no-cache' })
         .then((networkRes) => {
           if (
             networkRes &&
