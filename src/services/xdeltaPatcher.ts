@@ -4,7 +4,13 @@
  * and the standard RFC 3284 default code table (ADD, COPY, RUN).
  */
 
-import { computeCrc32, formatCrc32Hex, MAX_PATCHED_ROM_BYTES, type BpsPatchResult, type PatchApplyOptions } from './bpsPatcher.ts';
+import {
+  computeCrc32,
+  formatCrc32Hex,
+  MAX_PATCHED_ROM_BYTES,
+  type PatchResult,
+  type PatchApplyOptions,
+} from './patchCommon.ts';
 
 const VCD_DECOMPRESS = 0x01;
 const VCD_CODETABLE = 0x02;
@@ -113,7 +119,11 @@ class Cursor {
 
   readVarInt(): number {
     let val = 0;
+    let steps = 0;
     while (true) {
+      if (++steps > 9) {
+        throw new Error('Invalid xdelta patch: varint overflow.');
+      }
       const b = this.readByte();
       val = val * 128 + (b & 0x7f);
       if (val > Number.MAX_SAFE_INTEGER) {
@@ -165,8 +175,8 @@ function adler32(bytes: Uint8Array): number {
 }
 
 class AddrCache {
-  near = new Int32Array(4);
-  same = new Int32Array(3 * 256);
+  near = new Float64Array(4);
+  same = new Float64Array(3 * 256);
   nextSlot = 0;
 
   reset() {
@@ -195,19 +205,32 @@ class AddrCache {
     } else {
       throw new Error(`Invalid xdelta address mode: ${mode}`);
     }
-    if (addr < 0) {
-      throw new Error('Invalid xdelta patch: negative copy address.');
+    if (!Number.isSafeInteger(addr) || addr < 0 || addr >= here) {
+      throw new Error('Invalid xdelta patch: copy address out of range.');
     }
     this.update(addr);
     return addr;
   }
 }
 
+interface ParsedWindow {
+  hasSource: boolean;
+  hasTarget: boolean;
+  srcSegLen: number;
+  srcSegPos: number;
+  targetWinStart: number;
+  targetWinLen: number;
+  expectedAdler: number | null;
+  dataSlice: Uint8Array;
+  instSlice: Uint8Array;
+  addrSlice: Uint8Array;
+}
+
 export function applyXdeltaPatch(
   source: Uint8Array,
   patch: Uint8Array,
   options?: PatchApplyOptions
-): BpsPatchResult {
+): PatchResult {
   if (patch.length < 5) {
     throw new Error('Invalid xdelta patch: file is too small.');
   }
@@ -225,7 +248,7 @@ export function applyXdeltaPatch(
   if (hdrIndicator & VCD_DECOMPRESS) {
     const secId = cur.readByte();
     throw new Error(
-      `Unsupported xdelta secondary compression (id=${secId}). Re-export the patch without secondary compression.`
+      `Unsupported xdelta secondary compression (id=${secId}: DJW/FGK/LZMA). Re-export the patch without secondary compression (e.g. xdelta3 -S none).`
     );
   }
   if (hdrIndicator & VCD_CODETABLE) {
@@ -243,9 +266,9 @@ export function applyXdeltaPatch(
     }
   }
 
-  const windows: Uint8Array[] = [];
+  // Pass 1: parse & bound-check all window headers with zero-copy subarrays
+  const parsedWindows: ParsedWindow[] = [];
   let totalTargetLen = 0;
-  const cache = new AddrCache();
 
   while (cur.pos < cur.end) {
     const winIndicator = cur.readByte();
@@ -271,65 +294,74 @@ export function applyXdeltaPatch(
     }
 
     const deltaLen = cur.readVarInt();
-    const winEnd = cur.pos + deltaLen;
-    if (winEnd > cur.end) {
-      throw new Error('Invalid xdelta patch: window delta exceeds file bounds.');
-    }
+    const winCur = new Cursor(cur.slice(deltaLen));
 
-    const targetWinLen = cur.readVarInt();
-    if (totalTargetLen + targetWinLen > maxOut) {
+    const targetWinLen = winCur.readVarInt();
+    const nextTotal = totalTargetLen + targetWinLen;
+    if (!Number.isSafeInteger(nextTotal) || nextTotal > maxOut) {
       throw new Error(
-        `Patched ROM size (${totalTargetLen + targetWinLen} bytes) exceeds safety limit (${maxOut} bytes).`
+        `Patched ROM size (${nextTotal} bytes) exceeds safety limit (${maxOut} bytes).`
       );
     }
 
-    const delIndicator = cur.readByte();
+    const delIndicator = winCur.readByte();
     if (delIndicator !== 0) {
       throw new Error(
-        'Unsupported xdelta patch: compressed delta sections are not supported.'
+        'Unsupported xdelta patch: compressed delta sections are not supported (re-export with xdelta3 -S none).'
       );
     }
 
-    const dataLen = cur.readVarInt();
-    const instLen = cur.readVarInt();
-    const addrLen = cur.readVarInt();
-    const expectedAdler = (winIndicator & VCD_ADLER32) !== 0 ? cur.readUint32BE() : null;
+    const dataLen = winCur.readVarInt();
+    const instLen = winCur.readVarInt();
+    const addrLen = winCur.readVarInt();
+    const expectedAdler = (winIndicator & VCD_ADLER32) !== 0 ? winCur.readUint32BE() : null;
 
-    const dataCur = new Cursor(cur.slice(dataLen));
-    const instCur = new Cursor(cur.slice(instLen));
-    const addrCur = new Cursor(cur.slice(addrLen));
-    cur.pos = winEnd;
+    const dataSlice = winCur.slice(dataLen);
+    const instSlice = winCur.slice(instLen);
+    const addrSlice = winCur.slice(addrLen);
+    if (winCur.pos !== winCur.end) {
+      throw new Error('Invalid xdelta patch: window delta length mismatch.');
+    }
 
-    const targetWin = new Uint8Array(targetWinLen);
+    parsedWindows.push({
+      hasSource,
+      hasTarget,
+      srcSegLen,
+      srcSegPos,
+      targetWinStart: totalTargetLen,
+      targetWinLen,
+      expectedAdler,
+      dataSlice,
+      instSlice,
+      addrSlice,
+    });
+    totalTargetLen = nextTotal;
+  }
+
+  if (parsedWindows.length === 0) {
+    throw new Error('Invalid xdelta patch: patch contains no windows.');
+  }
+
+  // Pass 2: single allocation, decode each window directly into its target slice
+  const patched = new Uint8Array(totalTargetLen);
+  const cache = new AddrCache();
+
+  for (const w of parsedWindows) {
+    const dataCur = new Cursor(w.dataSlice);
+    const instCur = new Cursor(w.instSlice);
+    const addrCur = new Cursor(w.addrSlice);
+    const targetWin = patched.subarray(w.targetWinStart, w.targetWinStart + w.targetWinLen);
+    const targetSegBase = w.hasTarget
+      ? patched.subarray(w.srcSegPos, w.srcSegPos + w.srcSegLen)
+      : null;
+
     let targetPos = 0;
     cache.reset();
-
-    // Pre-resolve VCD_TARGET segment if needed
-    let targetSegBase: Uint8Array | null = null;
-    if (hasTarget) {
-      targetSegBase = new Uint8Array(srcSegLen);
-      let rem = srcSegLen;
-      let offset = srcSegPos;
-      let dstOff = 0;
-      let acc = 0;
-      for (const w of windows) {
-        if (rem <= 0) break;
-        if (offset < acc + w.length) {
-          const localStart = offset - acc;
-          const take = Math.min(rem, w.length - localStart);
-          targetSegBase.set(w.subarray(localStart, localStart + take), dstOff);
-          dstOff += take;
-          offset += take;
-          rem -= take;
-        }
-        acc += w.length;
-      }
-    }
 
     const execOp = (type: number, rawSize: number, mode: number) => {
       if (type === OP_NOOP) return;
       const size = rawSize === 0 ? instCur.readVarInt() : rawSize;
-      if (targetPos + size > targetWinLen) {
+      if (targetPos + size > w.targetWinLen) {
         throw new Error('Invalid xdelta patch: instruction writes past window end.');
       }
 
@@ -342,11 +374,11 @@ export function applyXdeltaPatch(
         targetWin.fill(b, targetPos, targetPos + size);
         targetPos += size;
       } else if (type === OP_COPY) {
-        const here = srcSegLen + targetPos;
+        const here = w.srcSegLen + targetPos;
         const addr = cache.decode(here, mode, addrCur);
-        if (addr + size <= srcSegLen) {
-          if (hasSource) {
-            targetWin.set(source.subarray(srcSegPos + addr, srcSegPos + addr + size), targetPos);
+        if (addr + size <= w.srcSegLen) {
+          if (w.hasSource) {
+            targetWin.set(source.subarray(w.srcSegPos + addr, w.srcSegPos + addr + size), targetPos);
           } else if (targetSegBase) {
             targetWin.set(targetSegBase.subarray(addr, addr + size), targetPos);
           } else {
@@ -356,12 +388,12 @@ export function applyXdeltaPatch(
         } else {
           for (let i = 0; i < size; i++) {
             const p = addr + i;
-            if (p < srcSegLen) {
-              targetWin[targetPos++] = hasSource
-                ? source[srcSegPos + p]
+            if (p < w.srcSegLen) {
+              targetWin[targetPos++] = w.hasSource
+                ? source[w.srcSegPos + p]
                 : targetSegBase![p];
             } else {
-              const tIdx = p - srcSegLen;
+              const tIdx = p - w.srcSegLen;
               if (tIdx >= targetPos) {
                 throw new Error('Invalid xdelta COPY past current target position.');
               }
@@ -379,28 +411,18 @@ export function applyXdeltaPatch(
       execOp(entry.type2, entry.size2, entry.mode2);
     }
 
-    if (targetPos !== targetWinLen) {
+    if (targetPos !== w.targetWinLen) {
       throw new Error('Invalid xdelta patch: decoded window length mismatch.');
     }
 
-    if (expectedAdler !== null) {
+    if (w.expectedAdler !== null) {
       const actualAdler = adler32(targetWin);
-      if (actualAdler !== expectedAdler) {
+      if (actualAdler !== w.expectedAdler) {
         throw new Error(
-          `xdelta checksum mismatch (expected 0x${expectedAdler.toString(16).toUpperCase().padStart(8, '0')}, got 0x${actualAdler.toString(16).toUpperCase().padStart(8, '0')}). This usually means the wrong base ROM or revision was selected.`
+          `xdelta checksum mismatch (expected 0x${w.expectedAdler.toString(16).toUpperCase().padStart(8, '0')}, got 0x${actualAdler.toString(16).toUpperCase().padStart(8, '0')}). This usually means the wrong base ROM or revision was selected.`
         );
       }
     }
-
-    windows.push(targetWin);
-    totalTargetLen += targetWinLen;
-  }
-
-  const patched = new Uint8Array(totalTargetLen);
-  let outOffset = 0;
-  for (const w of windows) {
-    patched.set(w, outOffset);
-    outOffset += w.length;
   }
 
   return {

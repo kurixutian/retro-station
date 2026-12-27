@@ -9,7 +9,20 @@ A tactile, offline-first mobile & web Libretro handheld emulator frontend with a
 ## Play Now
 
 - **Play in your browser:** [https://kurixutian.github.io/retro-station/](https://kurixutian.github.io/retro-station/)
-- **Install the Android App (APK):** [Download v1.3.2 from GitHub Releases](https://github.com/kurixutian/retro-station/releases/latest) — install the native app so your ROMs and saves are stored on your device instead of depending on browser local storage.
+- **Install the Android App (APK):** [Download v1.3.4 from GitHub Releases](https://github.com/kurixutian/retro-station/releases/latest) — install the native app so your ROMs and saves are stored on your device instead of depending on browser local storage.
+
+### What's New in v1.3.4
+- **Up to 16x Fast-Forward & Smoother Gameplay**: Added `16x` fast-forward speed, fixed the in-game FPS readout during fast-forward, and improved frame pacing on high-refresh-rate screens and after switching apps.
+- **Safer Nintendo DS Saves & Working Mute**: Touch-only DS games now auto-save reliably, saving/loading while paused works smoothly, backgrounding saves your progress immediately, and the Mute toggle now works on Android Nintendo DS.
+- **Better Controls, Haptics & Back Button**: Added Android Back button navigation, working vibration feedback on Android, automatic button release on controller disconnect/app switch, and fixed typing inside menus.
+- **Patched Game Badges & Smoother Imports**: Added a `PATCHED` label on game covers, cleaner patched ROM filenames, improved `.ups` and `.xdelta` patch support, and faster large-game importing.
+- **More Reliable Cloud Sync & Backups**: Protected newer cloud saves from being overwritten by older offline copies, stopped deleted save slots from coming back, fixed save slots beyond Slot 4, kept device-local packs off Google Drive, and improved backup safety.
+- **Sharper Visuals & Faster Performance**: Fixed blur ghosting in HD-2D Diorama mode, improved lighting/pixel clarity, smoother layout editing and library scrolling, better offline support, and updated the Privacy Policy.
+
+### What's New in v1.3.3
+- **NDS Landscape Hybrid Fix**: Fixed Nintendo DS landscape hybrid black screen via `RGBA_8888` EGL surface and `GL_RGB` blit copy texture in `NativeNdsPlugin`.
+- **NDS Landscape Swap Screens**: Added a **Swap Screens** toggle next to Fast-Forward in NDS landscape hybrid mode (with automatic active-touch release and dynamic touch routing) for both native Android and Web/PWA.
+- **NDS Stability & Memory Fix**: Disabled `melonds_jit_fast_memory` (eliminating `ARMJIT_Memory::SigsegvHandler` double-fault `SIGSEGV` crashes and ~2 GB FastMem memory spikes) and guarded `pause()`/`resume()` on `isGameLoaded()`.
 
 ### What's New in v1.3.2
 - **Nintendo DS Hybrid Landscape Mode**: Full-height primary top screen with a top-right touch screen, balanced control decks, and instant portrait-to-landscape rotation.
@@ -73,7 +86,7 @@ A tactile, offline-first mobile & web Libretro handheld emulator frontend with a
 
 ## Features
 
-- **Multi-System Libretro Cores**: Automatic core matching for Game Boy (`.gb` → `gambatte`), Game Boy Color (`.gbc` → `gambatte`), and Game Boy Advance (`.gba` → `mgba`). (NES/SNES/Genesis detection exists for boxart metadata only; those systems are not launchable yet.)
+- **Multi-System Cores**: Automatic core matching for Game Boy (`.gb` → `gambatte`), Game Boy Color (`.gbc` → `gambatte`), Game Boy Advance (`.gba` → `mgba`), and Nintendo DS (`.nds` → native ARM64 `libmelondsds` on Android / WASM `pilas-melonds` on web/PWA). (NES/SNES/Genesis detection exists for boxart metadata only; those systems are not launchable yet.)
 - **Tactile Cartridge Binder & Slot-1 Deck**: Physical cartridge shelf with automatic Libretro boxart resolution, quick cartridge swapping, and 4 isolated save state slots per game.
 - **Visual Enhancement Tiers (Settings → Display)**: `Original` (raw core bypass), `Pixel Enhanced` (Tier 1: crisp pixel scaling, single-pass color, highlight bloom), `Depth-Aware 2.5D` (Tier 2: authored depth-pack DoF/fog/parallax/normal lighting — needs a compatible pack), and `HD-2D Diorama` (Tier 3: full-screen Octopath-style 3D tilted diorama, or external HD-2D scene packs). One-tap A/B toggle in-game; every tier falls back safely to Original on unsupported hardware.
 - **Renderer Quality Presets**: Low / Medium / High with automatic device-capability capping and graceful WebGL context-loss recovery (see Diagnostics in Settings → Display while in-game).
@@ -82,13 +95,14 @@ A tactile, offline-first mobile & web Libretro handheld emulator frontend with a
 - **Private Cloud Vault & Offline Backups**: Synchronize save states, SRAM battery saves (`.sav` / `.srm`), and library metadata directly to your personal Google Drive `appDataFolder`, or export/restore a single offline `.json` backup file anytime.
 - **Flasher-Ready Battery Exports**: Export raw `.sav` (GB Operator / FlashGBX) or `.srm` (RetroArch) battery RAM directly from any cartridge.
 
-## Compatibility Matrix (v1.3.2)
+## Compatibility Matrix (v1.3.4)
 
 | System | Core | Original | Tier 1 Pixel Enhanced | Tier 2 Depth 2.5D | Tier 3 HD-2D Diorama | Battery Saves |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
 | Game Boy (`.gb`) | `gambatte` | ✅ | ✅ | ✅ (needs depth pack) | ✅ | ✅ `.sav` / `.srm` |
 | Game Boy Color (`.gbc`) | `gambatte` | ✅ | ✅ | ✅ (needs depth pack) | ✅ | ✅ `.sav` / `.srm` + `.rtc` (RTC carts) |
 | Game Boy Advance (`.gba`) | `mgba` | ✅ | ✅ (mGBA color correction) | ✅ (needs depth pack) | ✅ | ✅ `.sav` / `.srm` + `.rtc` (RTC carts) |
+| Nintendo DS (`.nds`) | `libmelondsds` (Android) / `pilas-melonds` (Web) | ✅ | — | — | — | ✅ `.sav` / `.srm` / `.dsv` |
 
 - **Renderer quality presets** apply to all systems; effective quality is auto-capped by GPU capability (WebGL1 → Low; `MAX_TEXTURE_SIZE < 4096` → Medium).
 - **Tier 2 / Tier 3** require no ROM modification: depth/HD-2D packs are optional content-addressed imports; unsupported or invalid packs fall back to Tier 1 with a reason shown in Diagnostics.

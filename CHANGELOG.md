@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.3.4
+- **Up to 16x Fast-Forward & Smoother Gameplay**: Added a `16x` speed option for fast-forward, fixed the FPS counter during fast-forward, and prevented freezes or slow-motion on 90 Hz / 144 Hz phones and after switching apps.
+- **Safer Nintendo DS Saves & Audio**: Touch-only DS games now auto-save properly, saving/loading while paused no longer stalls, backgrounding saves your progress right away, and the Mute button now works on Android Nintendo DS.
+- **More Reliable Controls & Navigation**: Android Back button now closes menus and pauses games naturally, haptics now work reliably on Android, held buttons release cleanly if a controller disconnects or you switch apps, and typing inside menus no longer triggers game buttons.
+- **Improved Patched Games Support**: Added a `PATCHED` badge on game cards and hero covers, cleaner patched game filenames without duplicate version tags, better `.ups` and `.xdelta` patch compatibility, and faster importing for large games.
+- **Stronger Cloud Sync & Backups**: Kept local patched games and scene packs on your device instead of using Drive storage, stopped deleted save slots from reappearing, prevented older offline saves from overwriting newer ones, added support for showing and cleaning up save slots beyond Slot 4, and improved backup reliability.
+- **Sharper Visuals & Faster Performance**: Fixed double-image blur in HD-2D Diorama mode, smoother lighting and shadows, crisper pixel scaling, faster control layout dragging, smoother library scrolling, and improved offline support.
+- **Security & Privacy Polish**: Tightened sign-in, backup, and offline caching protections, updated the Privacy Policy, and fixed false "update available" alerts.
+
 ## v1.3.3
 - **NDS Landscape Hybrid Fix**: Fixed Nintendo DS landscape hybrid black screen by using an `RGBA_8888` EGL surface and `GL_RGB` blit copy texture in `NativeNdsPlugin`.
 - **NDS Landscape Swap Screens**: Added a **Swap Screens** toggle next to Fast-Forward in NDS landscape hybrid mode (with automatic active-touch release and dynamic touch routing) for both native Android and Web/PWA.

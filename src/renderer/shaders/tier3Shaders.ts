@@ -67,7 +67,7 @@ varying float v_depth;
 varying float v_useAlphaCut;
 
 vec4 packDepth24(float v) {
-  float d = clamp(v, 0.0, 1.0);
+  float d = clamp(v, 0.0, 0.99999);
   vec4 enc = vec4(1.0, 255.0, 65025.0, 16581375.0) * d;
   enc = fract(enc);
   enc -= enc.yzww * vec4(1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0, 0.0);
@@ -213,7 +213,7 @@ float computeShadowVisibility(vec4 lightClip, vec3 nrm, vec3 sunDir) {
     return 1.0;
   }
   float slope = 1.0 - max(0.0, dot(nrm, sunDir));
-  float bias = max(0.0035, 0.0085 * slope);
+  float bias = max(0.0015, 0.004 * slope);
   float cmpZ = curZ - bias;
 
   if (u_shadowMode < 1.5) {
@@ -261,7 +261,9 @@ void main() {
   }
 
   float shadowVis = computeShadowVisibility(v_lightClip, nrm, sunDir);
-  vec3 totalLight = u_ambientColor * u_ambientIntensity + u_sunColor * (u_sunIntensity * ndotl * shadowVis);
+  vec3 ambientLin = toLinear(u_ambientColor);
+  vec3 sunLin = toLinear(u_sunColor);
+  vec3 totalLight = ambientLin * u_ambientIntensity + sunLin * (u_sunIntensity * ndotl * shadowVis);
 
   for (int i = 0; i < 4; i++) {
     if (float(i) >= u_pointCount) break;
@@ -274,7 +276,7 @@ void main() {
       float atten = pow(clamp(1.0 - dist / radius, 0.0, 1.0), 2.0);
       float pDiff = v_surfaceKind > 0.5 ? 0.85 : max(0.15, dot(nrm, lDir));
       float flicker = 0.96 + 0.04 * sin(u_time * 4.2 + float(i) * 1.7);
-      totalLight += u_pointColInt[i].rgb * (u_pointColInt[i].w * atten * pDiff * flicker);
+      totalLight += toLinear(u_pointColInt[i].rgb) * (u_pointColInt[i].w * atten * pDiff * flicker);
     }
   }
 
@@ -294,7 +296,7 @@ void main() {
       vec3 viewDir = normalize(u_camPos - v_worldPos);
       vec3 halfVec = normalize(sunDir + viewDir);
       float spec = pow(max(0.0, dot(nrm, halfVec)), 28.0) * shadowVis;
-      litLin += u_sunColor * (spec * 0.28);
+      litLin += sunLin * (spec * 0.28);
     }
   }
 
@@ -318,9 +320,9 @@ void main() {
 // ============================================================================
 
 /**
- * Projects a subdivided 3D game-world grid onto a tilted perspective diorama plane
+ * Projects a 3D game-world plane (quad or grid) onto a tilted perspective diorama plane
  * with exact overscan compensation so 100% of the viewport is filled (zero black borders,
- * zero external courtyard frame) and computes real 3D Z Circle-of-Confusion (`v_coc`).
+ * zero external courtyard frame) and passes perspective-correct `v_worldZ` for per-fragment CoC.
  */
 export const TIER3_DIORAMA_VERTEX_SHADER = `
 attribute vec2 a_uv;
@@ -333,7 +335,6 @@ uniform float u_aspect;
 
 varying vec2 v_uv;
 varying float v_worldZ;
-varying float v_coc;
 
 void main() {
   v_uv = a_uv;
@@ -351,21 +352,15 @@ void main() {
   );
 
   v_worldZ = worldPos.z;
-  // Wide razor-sharp center band around the player (|ny| < 0.26 -> coc = 0.0),
-  // driven by actual 3D world Z recession so tilt=0 produces coc=0!
-  float zDist = abs(worldPos.z);
-  float deadzone = max(0.02, sinT * 0.27);
-  float maxZ = max(0.06, sinT * 0.92);
-  v_coc = u_tiltRad > 0.005 ? smoothstep(deadzone, maxZ, zDist) : 0.0;
-
   gl_Position = u_viewProj * vec4(worldPos, 1.0);
 }
 `.trim();
 
 /**
  * Samples the live emulator texture using analytical sub-texel anti-aliasing
- * (keeping 1:1 crisp pixel interiors with zero perspective shimmer and zero blur)
- * and packs the real 3D Z Circle-of-Confusion into alpha.
+ * (keeping 1:1 crisp pixel interiors with zero perspective shimmer and zero blur),
+ * computes real 3D Z Circle-of-Confusion per-fragment from `v_worldZ`,
+ * and packs it into alpha.
  */
 export const TIER3_DIORAMA_FRAGMENT_SHADER = `
 precision highp float;
@@ -373,10 +368,10 @@ precision highp float;
 uniform sampler2D u_tex;
 uniform vec2 u_gridSize;
 uniform vec2 u_dstSize;
+uniform float u_tiltRad;
 
 varying vec2 v_uv;
 varying float v_worldZ;
-varying float v_coc;
 
 void main() {
   vec2 uv = clamp(v_uv, vec2(0.0005), vec2(0.9995));
@@ -390,8 +385,15 @@ void main() {
   vec2 crispUv = (idx + sharpF + 0.5) / u_gridSize;
 
   vec3 srgb = texture2D(u_tex, clamp(crispUv, vec2(0.0005), vec2(0.9995))).rgb;
+  // Wide razor-sharp center band around the player driven by actual 3D world Z recession
+  // so tilt=0 produces coc=0 and a 4-vertex quad matches a subdivided grid exactly.
+  float sinT = sin(u_tiltRad);
+  float zDist = abs(v_worldZ);
+  float deadzone = max(0.02, sinT * 0.27);
+  float maxZ = max(0.06, sinT * 0.92);
+  float coc = u_tiltRad > 0.005 ? smoothstep(deadzone, maxZ, zDist) : 0.0;
   // Encode inside-plane coverage (>= 0.05) + 3D Z CoF in alpha; alpha=0.0 means outside plane
-  float packedAlpha = 0.05 + 0.95 * clamp(v_coc, 0.0, 1.0);
+  float packedAlpha = 0.05 + 0.95 * clamp(coc, 0.0, 1.0);
   gl_FragColor = vec4(srgb, packedAlpha);
 }
 `.trim();
@@ -467,17 +469,16 @@ vec3 renderDustMotes(vec2 uv, float aspect, float t) {
 
 void main() {
   vec4 sharpSample = texture2D(u_sceneTex, v_uv);
-  vec2 nearFeather = vec2(16.0) / max(u_dstSize, vec2(1.0));
-  vec2 wideFeather = vec2(48.0) / max(u_dstSize, vec2(1.0));
-  float planeMask = smoothstep(0.01, 0.045, sharpSample.a) * 0.2;
-  planeMask += smoothstep(0.01, 0.045, texture2D(u_sceneTex, v_uv + vec2(nearFeather.x, 0.0)).a) * 0.15;
-  planeMask += smoothstep(0.01, 0.045, texture2D(u_sceneTex, v_uv - vec2(nearFeather.x, 0.0)).a) * 0.15;
-  planeMask += smoothstep(0.01, 0.045, texture2D(u_sceneTex, v_uv + vec2(0.0, nearFeather.y)).a) * 0.15;
-  planeMask += smoothstep(0.01, 0.045, texture2D(u_sceneTex, v_uv - vec2(0.0, nearFeather.y)).a) * 0.15;
-  planeMask += smoothstep(0.01, 0.045, texture2D(u_sceneTex, v_uv + vec2(wideFeather.x, 0.0)).a) * 0.05;
-  planeMask += smoothstep(0.01, 0.045, texture2D(u_sceneTex, v_uv - vec2(wideFeather.x, 0.0)).a) * 0.05;
-  planeMask += smoothstep(0.01, 0.045, texture2D(u_sceneTex, v_uv + vec2(0.0, wideFeather.y)).a) * 0.05;
-  planeMask += smoothstep(0.01, 0.045, texture2D(u_sceneTex, v_uv - vec2(0.0, wideFeather.y)).a) * 0.05;
+  float planeMask = 1.0;
+  if (sharpSample.a < 0.05) {
+    // Strictly fade outward outside the live plane so game borders/HUD stay undimmed.
+    vec2 fOff = vec2(24.0) / max(u_dstSize, vec2(1.0));
+    float edge = smoothstep(0.01, 0.05, texture2D(u_sceneTex, v_uv + vec2(fOff.x, 0.0)).a);
+    edge += smoothstep(0.01, 0.05, texture2D(u_sceneTex, v_uv - vec2(fOff.x, 0.0)).a);
+    edge += smoothstep(0.01, 0.05, texture2D(u_sceneTex, v_uv + vec2(0.0, fOff.y)).a);
+    edge += smoothstep(0.01, 0.05, texture2D(u_sceneTex, v_uv - vec2(0.0, fOff.y)).a);
+    planeMask = clamp(edge * 0.25, 0.0, 1.0);
+  }
   float coc = clamp((sharpSample.a - 0.05) / 0.95, 0.0, 1.0);
 
   // Keep the plane crisp while using the preblurred source as a dim backdrop in
@@ -518,7 +519,9 @@ void main() {
     float blurMix = clamp(coc * u_dofStrength * (1.0 - textEdgeHint * 0.92), 0.0, 0.86);
     planeLin = mix(sharpLin, blurLin, blurMix);
   }
-  planeLin = mix(planeLin, blurLin, 0.38 * 4.0 * planeMask * (1.0 - planeMask));
+  if (sharpSample.a < 0.05) {
+    planeLin = blurLin;
+  }
 
   vec3 backdropLin = blurLin;
   float edgeFade = 1.0 - smoothstep(0.24, 0.82, length((v_uv - 0.5) * vec2(1.12, 1.16)));
@@ -528,7 +531,7 @@ void main() {
   // 2. Octopath Rich Shadow Depth + Warm Golden-Hour Sun / Cool Shadow Split (without clipping brights)
   if (u_sunWarmth > 0.001) {
     float sw = u_sunWarmth;
-    vec3 contrasted = pow(max(col, vec3(0.0001)), vec3(1.0 + 0.14 * sw)) * (1.0 + 0.02 * sw);
+    vec3 contrasted = pow(max(col, vec3(1e-6)), vec3(1.0 + 0.14 * sw)) * (1.0 + 0.02 * sw);
     float luma = dot(contrasted, vec3(0.2126, 0.7152, 0.0722));
 
     // Directional golden sunlight from upper-left canopy -> warm highlights, cool-indigo deep shadows
@@ -540,7 +543,7 @@ void main() {
 
     // Rich natural vibrance so foliage, water & sprites pop against deep shadows
     float newLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    col = mix(vec3(newLuma), col, 1.0 + 0.16 * sw);
+    col = max(mix(vec3(newLuma), col, 1.0 + 0.16 * sw), vec3(0.0));
 
     // Subtle warm horizon sun-kiss ONLY at far top edge, suppressed on sharp UI text
     float topSunRim = smoothstep(0.78, 1.0, v_uv.y) * smoothstep(0.85, 0.1, v_uv.x) * (1.0 - textEdgeHint * 0.8);
@@ -551,11 +554,11 @@ void main() {
   if (u_colorProfile > 0.5) {
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
     if (u_colorProfile < 1.5) {
-      col = mix(vec3(lum), col, 1.14);
+      col = max(mix(vec3(lum), col, 1.14), vec3(0.0));
     } else if (u_colorProfile < 2.5) {
-      col = mix(vec3(lum), col, 1.08) * vec3(1.04, 1.01, 0.95);
+      col = max(mix(vec3(lum), col, 1.08) * vec3(1.04, 1.01, 0.95), vec3(0.0));
     } else {
-      col = mix(vec3(lum), col, 1.20);
+      col = max(mix(vec3(lum), col, 1.20), vec3(0.0));
     }
   }
 

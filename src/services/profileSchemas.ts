@@ -171,7 +171,8 @@ const ALLOWED_PACK_TOP_KEYS = new Set([
   'deprecated',
 ]);
 
-const VALID_PLATFORMS = new Set<string>(['gb', 'gbc', 'gba']);
+const VALID_PLATFORMS = new Set<string>(['gb', 'gbc', 'gba', 'nds']);
+const VALID_PATCH_FORMATS = new Set<string>(['bps', 'ups', 'xdelta']);
 const VALID_TIERS = new Set<string>(['universal', 'depth-aware', 'hd2d']);
 const VALID_ASSET_KINDS = new Set<string>([
   'depth-map',
@@ -184,7 +185,15 @@ const VALID_ASSET_KINDS = new Set<string>([
 ]);
 const VALID_ASSET_FORMATS = new Set<string>(['rgba8', 'json', 'glb']);
 
-function inspectDeclarativeSafety(node: unknown, depth = 0): string | null {
+function isFiniteVec3(v: unknown): v is [number, number, number] {
+  return (
+    Array.isArray(v) &&
+    v.length === 3 &&
+    v.every((n) => typeof n === 'number' && Number.isFinite(n))
+  );
+}
+
+export function inspectDeclarativeSafety(node: unknown, depth = 0): string | null {
   if (depth > 8) return 'Manifest exceeds maximum nesting depth (8).';
   if (typeof node === 'function' || typeof node === 'symbol') {
     return 'Manifest contains non-declarative executable values.';
@@ -426,7 +435,68 @@ export function validateGameProfileManifest(
     ? obj.limitations.filter((x): x is string => typeof x === 'string')
     : [];
 
-  const patches = Array.isArray(obj.patches) ? (obj.patches as PatchManifestEntry[]) : [];
+  const patches: PatchManifestEntry[] = [];
+  if (obj.patches !== undefined) {
+    if (!Array.isArray(obj.patches)) {
+      return { ok: false, profile: null, error: 'patches must be an array.' };
+    }
+    for (const p of obj.patches) {
+      if (!p || typeof p !== 'object' || Array.isArray(p)) {
+        return { ok: false, profile: null, error: 'Malformed patch entry in profile "patches".' };
+      }
+      const pObj = p as Record<string, unknown>;
+      const pId = typeof pObj.id === 'string' ? pObj.id.trim() : '';
+      if (!pId) {
+        return { ok: false, profile: null, error: 'Each patch entry must have a non-empty "id".' };
+      }
+      const pFmt = typeof pObj.format === 'string' ? pObj.format.trim().toLowerCase() : '';
+      if (!VALID_PATCH_FORMATS.has(pFmt)) {
+        return {
+          ok: false,
+          profile: null,
+          error: `Patch entry "${pId}" has unsupported format "${String(pObj.format)}".`,
+        };
+      }
+      if (pObj.expectedSourceSha256 !== undefined) {
+        const expSrc =
+          typeof pObj.expectedSourceSha256 === 'string'
+            ? pObj.expectedSourceSha256.trim().toLowerCase()
+            : '';
+        if (!SHA256_RE.test(expSrc)) {
+          return {
+            ok: false,
+            profile: null,
+            error: `Patch entry "${pId}" has invalid expectedSourceSha256.`,
+          };
+        }
+      }
+      if (pObj.expectedOutputSha256 !== undefined) {
+        const expOut =
+          typeof pObj.expectedOutputSha256 === 'string'
+            ? pObj.expectedOutputSha256.trim().toLowerCase()
+            : '';
+        if (!SHA256_RE.test(expOut)) {
+          return {
+            ok: false,
+            profile: null,
+            error: `Patch entry "${pId}" has invalid expectedOutputSha256.`,
+          };
+        }
+      }
+      if (pObj.sha256 !== undefined) {
+        const pSha =
+          typeof pObj.sha256 === 'string' ? pObj.sha256.trim().toLowerCase() : '';
+        if (!SHA256_RE.test(pSha)) {
+          return {
+            ok: false,
+            profile: null,
+            error: `Patch entry "${pId}" has invalid sha256.`,
+          };
+        }
+      }
+      patches.push(p as PatchManifestEntry);
+    }
+  }
 
   return {
     ok: true,
@@ -503,6 +573,7 @@ export function validateScenePackManifest(
   }
 
   const dependsOn: string[] = [];
+  const seenDeps = new Set<string>();
   if (obj.dependsOn !== undefined) {
     if (!Array.isArray(obj.dependsOn)) {
       return { ok: false, manifest: null, error: 'dependsOn must be an array of pack IDs.' };
@@ -511,10 +582,14 @@ export function validateScenePackManifest(
       if (typeof dep !== 'string' || !SLUG_RE.test(dep.trim())) {
         return { ok: false, manifest: null, error: `Invalid dependency pack ID "${String(dep)}".` };
       }
-      if (dep.trim() === packId) {
+      const cleanDep = dep.trim();
+      if (cleanDep === packId) {
         return { ok: false, manifest: null, error: `Scene pack "${packId}" cannot depend on itself.` };
       }
-      dependsOn.push(dep.trim());
+      if (!seenDeps.has(cleanDep)) {
+        seenDeps.add(cleanDep);
+        dependsOn.push(cleanDep);
+      }
     }
   }
 
@@ -622,56 +697,158 @@ export function validateScenePackManifest(
       };
     }
     scenes = [];
+    const seenSceneIds = new Set<string>();
     for (const sc of obj.scenes) {
-      if (!sc || typeof sc !== 'object') {
+      if (!sc || typeof sc !== 'object' || Array.isArray(sc)) {
         return { ok: false, manifest: null, error: 'Malformed scene descriptor in "scenes".' };
       }
       const sObj = sc as Record<string, unknown>;
       const sceneId = typeof sObj.sceneId === 'string' ? sObj.sceneId.trim() : '';
       const geometryAssetId =
         typeof sObj.geometryAssetId === 'string' ? sObj.geometryAssetId.trim() : '';
-      if (!SLUG_RE.test(sceneId) || !seenAssetIds.has(geometryAssetId)) {
+      if (!SLUG_RE.test(sceneId) || seenSceneIds.has(sceneId)) {
         return {
           ok: false,
           manifest: null,
-          error: `Scene "${sceneId || '?'}" must reference a valid declared geometryAssetId.`,
+          error: `Scene "${sceneId || '?'}" has an invalid or duplicate sceneId.`,
         };
       }
-      if (
-        sObj.materialAssetId !== undefined &&
-        (typeof sObj.materialAssetId !== 'string' || !seenAssetIds.has(sObj.materialAssetId.trim()))
-      ) {
+      seenSceneIds.add(sceneId);
+      if (!seenAssetIds.has(geometryAssetId)) {
         return {
           ok: false,
           manifest: null,
-          error: `Scene "${sceneId}" references unknown materialAssetId.`,
+          error: `Scene "${sceneId}" must reference a valid declared geometryAssetId.`,
         };
       }
-      if (
-        sObj.spriteAtlasAssetId !== undefined &&
-        (typeof sObj.spriteAtlasAssetId !== 'string' ||
-          !seenAssetIds.has(sObj.spriteAtlasAssetId.trim()))
-      ) {
-        return {
-          ok: false,
-          manifest: null,
-          error: `Scene "${sceneId}" references unknown spriteAtlasAssetId.`,
+      let label: string | undefined;
+      if (sObj.label !== undefined) {
+        if (typeof sObj.label !== 'string' || !sObj.label.trim()) {
+          return {
+            ok: false,
+            manifest: null,
+            error: `Scene "${sceneId}" label must be a non-empty string when provided.`,
+          };
+        }
+        label = sObj.label.trim();
+      }
+      let materialAssetId: string | undefined;
+      if (sObj.materialAssetId !== undefined) {
+        if (typeof sObj.materialAssetId !== 'string' || !seenAssetIds.has(sObj.materialAssetId.trim())) {
+          return {
+            ok: false,
+            manifest: null,
+            error: `Scene "${sceneId}" references unknown materialAssetId.`,
+          };
+        }
+        materialAssetId = sObj.materialAssetId.trim();
+      }
+      let spriteAtlasAssetId: string | undefined;
+      if (sObj.spriteAtlasAssetId !== undefined) {
+        if (
+          typeof sObj.spriteAtlasAssetId !== 'string' ||
+          !seenAssetIds.has(sObj.spriteAtlasAssetId.trim())
+        ) {
+          return {
+            ok: false,
+            manifest: null,
+            error: `Scene "${sceneId}" references unknown spriteAtlasAssetId.`,
+          };
+        }
+        spriteAtlasAssetId = sObj.spriteAtlasAssetId.trim();
+      }
+      let cameraPreset: Hd2dSceneDescriptor['cameraPreset'] | undefined;
+      if (sObj.cameraPreset !== undefined) {
+        if (!sObj.cameraPreset || typeof sObj.cameraPreset !== 'object' || Array.isArray(sObj.cameraPreset)) {
+          return { ok: false, manifest: null, error: `Scene "${sceneId}" has invalid cameraPreset.` };
+        }
+        const cam = sObj.cameraPreset as Record<string, unknown>;
+        if (
+          typeof cam.fovDeg !== 'number' ||
+          !Number.isFinite(cam.fovDeg) ||
+          cam.fovDeg <= 0 ||
+          cam.fovDeg >= 180 ||
+          !isFiniteVec3(cam.position) ||
+          !isFiniteVec3(cam.target)
+        ) {
+          return {
+            ok: false,
+            manifest: null,
+            error: `Scene "${sceneId}" cameraPreset requires finite fovDeg (0..180), position[3], and target[3].`,
+          };
+        }
+        cameraPreset = {
+          fovDeg: cam.fovDeg,
+          position: [...cam.position] as [number, number, number],
+          target: [...cam.target] as [number, number, number],
         };
       }
-      scenes.push(sc as Hd2dSceneDescriptor);
+      let lightingPreset: Hd2dSceneDescriptor['lightingPreset'] | undefined;
+      if (sObj.lightingPreset !== undefined) {
+        if (!sObj.lightingPreset || typeof sObj.lightingPreset !== 'object' || Array.isArray(sObj.lightingPreset)) {
+          return { ok: false, manifest: null, error: `Scene "${sceneId}" has invalid lightingPreset.` };
+        }
+        const lit = sObj.lightingPreset as Record<string, unknown>;
+        if (
+          !isFiniteVec3(lit.ambientColor) ||
+          typeof lit.ambientIntensity !== 'number' ||
+          !Number.isFinite(lit.ambientIntensity) ||
+          lit.ambientIntensity < 0 ||
+          !isFiniteVec3(lit.sunDirection) ||
+          !isFiniteVec3(lit.sunColor) ||
+          typeof lit.sunIntensity !== 'number' ||
+          !Number.isFinite(lit.sunIntensity) ||
+          lit.sunIntensity < 0 ||
+          (lit.castShadows !== undefined && typeof lit.castShadows !== 'boolean')
+        ) {
+          return {
+            ok: false,
+            manifest: null,
+            error: `Scene "${sceneId}" lightingPreset contains invalid lighting parameters.`,
+          };
+        }
+        lightingPreset = {
+          ambientColor: [...lit.ambientColor] as [number, number, number],
+          ambientIntensity: lit.ambientIntensity,
+          sunDirection: [...lit.sunDirection] as [number, number, number],
+          sunColor: [...lit.sunColor] as [number, number, number],
+          sunIntensity: lit.sunIntensity,
+          ...(typeof lit.castShadows === 'boolean' ? { castShadows: lit.castShadows } : {}),
+        };
+      }
+      scenes.push({
+        sceneId,
+        ...(label !== undefined ? { label } : {}),
+        geometryAssetId,
+        ...(materialAssetId !== undefined ? { materialAssetId } : {}),
+        ...(spriteAtlasAssetId !== undefined ? { spriteAtlasAssetId } : {}),
+        ...(cameraPreset !== undefined ? { cameraPreset } : {}),
+        ...(lightingPreset !== undefined ? { lightingPreset } : {}),
+      });
     }
   }
   let deprecated: ProfileDeprecationInfo | undefined;
-  if (obj.deprecated && typeof obj.deprecated === 'object') {
+  if (obj.deprecated !== undefined) {
+    if (!obj.deprecated || typeof obj.deprecated !== 'object' || Array.isArray(obj.deprecated)) {
+      return { ok: false, manifest: null, error: 'Invalid deprecated metadata.' };
+    }
     const d = obj.deprecated as Record<string, unknown>;
-    if (typeof d.reason === 'string' && d.reason.trim()) {
-      deprecated = {
-        reason: d.reason.trim(),
-        ...(typeof d.replacedBy === 'string' && d.replacedBy.trim()
-          ? { replacedBy: d.replacedBy.trim() }
-          : {}),
+    if (typeof d.reason !== 'string' || !d.reason.trim()) {
+      return { ok: false, manifest: null, error: 'deprecated.reason must be a non-empty string.' };
+    }
+    if (d.replacedBy !== undefined && (typeof d.replacedBy !== 'string' || !d.replacedBy.trim())) {
+      return {
+        ok: false,
+        manifest: null,
+        error: 'deprecated.replacedBy must be a non-empty string when provided.',
       };
     }
+    deprecated = {
+      reason: d.reason.trim(),
+      ...(typeof d.replacedBy === 'string' && d.replacedBy.trim()
+        ? { replacedBy: d.replacedBy.trim() }
+        : {}),
+    };
   }
 
   return {

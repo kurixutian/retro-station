@@ -23,8 +23,7 @@ import {
 } from 'lucide-react';
 import { haptics } from '../../services/haptics';
 import { Game, Theme } from '../../types';
-import { getGameDisplayTitle, getBoxartUrls } from '../../constants/cores';
-import { idbGet } from '../../services/storage/idb';
+import { getGameDisplayTitle } from '../../constants/cores';
 import { GameCoverImage } from '../common/GameCoverImage';
 import { GameCard } from './GameCard';
 import appIcon from '../../assets/icon.png';
@@ -48,7 +47,6 @@ interface LibraryViewProps {
   onOpenControls?: () => void;
   recentGameIds?: string[];
   onToggleLightDark?: () => void;
-  onRenameGame?: (gameId: string, newTitle: string) => void;
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
@@ -71,23 +69,36 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   recentGameIds,
   onToggleLightDark,
 }) => {
-  // ── Debounced Search (local state, synced to parent after delay) ───────────
+  // ── Debounced Search (instant inputQuery, debounced filtering & parent sync) ──
+  const [inputQuery, setInputQuery] = useState(searchQuery);
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(searchQuery);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const cancelSearchDebounce = useCallback(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     // Sync from parent when it changes externally
+    cancelSearchDebounce();
+    setInputQuery(searchQuery);
     setDebouncedSearchQuery(searchQuery);
-  }, [searchQuery]);
+  }, [searchQuery, cancelSearchDebounce]);
+
+  useEffect(() => cancelSearchDebounce, [cancelSearchDebounce]);
 
   const handleSearchChange = useCallback((q: string) => {
-    setDebouncedSearchQuery(q);
-    // Debounce parent sync
-    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    setInputQuery(q);
+    cancelSearchDebounce();
     debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      setDebouncedSearchQuery(q);
       setSearchQuery(q);
     }, 180);
-  }, [setSearchQuery]);
+  }, [setSearchQuery, cancelSearchDebounce]);
 
   type BinderSortMode = 'default' | 'title' | 'recent' | 'system';
   const [binderSort, setBinderSort] = React.useState<BinderSortMode>(() => {
@@ -171,20 +182,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
   }, [games, systemFilter, debouncedSearchQuery, favoriteSet, binderSort, recentGameIds]);
 
-  // ── Featured Game Hero Carousel (native CSS scroll-snap) ─────────────────
+  // ── Featured Game Hero Carousel (native CSS scroll-snap, capped at 12) ───
+  const heroGames = useMemo(() => games.slice(0, 12), [games]);
   const [featuredIndex, setFeaturedIndex] = React.useState<number>(() => {
-    return games.length > 0 ? Math.floor(Math.random() * games.length) : 0;
+    const count = Math.min(games.length, 12);
+    return count > 0 ? Math.floor(Math.random() * count) : 0;
   });
+  const featuredIndexRef = useRef(featuredIndex);
+  featuredIndexRef.current = featuredIndex;
   const [deckHovered, setDeckHovered] = React.useState(false);
   const [deckDragging, setDeckDragging] = React.useState(false);
   const [tabVisible, setTabVisible] = React.useState(() => !document.hidden);
   const carouselRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
-    if (games.length > 0) {
-      setFeaturedIndex((prev) => prev % games.length);
+    if (heroGames.length > 0) {
+      setFeaturedIndex((prev) => prev % heroGames.length);
+    } else {
+      setFeaturedIndex(0);
     }
-  }, [games.length]);
+  }, [heroGames.length]);
 
   React.useEffect(() => {
     const onVisibility = () => setTabVisible(!document.hidden);
@@ -194,42 +211,52 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     };
   }, []);
 
-  const featuredGame = games[featuredIndex] || games[0] || null;
+  const featuredGame = heroGames[featuredIndex] || heroGames[0] || null;
 
   const scrollToFeatured = React.useCallback((index: number, smooth = true) => {
     const el = carouselRef.current;
-    if (!el || games.length === 0) return;
-    const targetIdx = ((index % games.length) + games.length) % games.length;
+    if (!el || heroGames.length === 0) return;
+    const targetIdx = ((index % heroGames.length) + heroGames.length) % heroGames.length;
     setFeaturedIndex(targetIdx);
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     el.scrollTo({
       left: targetIdx * el.clientWidth,
       behavior: smooth && !reduced ? 'smooth' : 'auto',
     });
-  }, [games.length]);
+  }, [heroGames.length]);
 
-  // Keep scroll position aligned on initial mount or window resize
+  // Keep scroll position aligned on initial mount, count change, or resize/orientation change
   React.useEffect(() => {
     const el = carouselRef.current;
-    if (!el || games.length <= 1) return;
-    el.scrollLeft = featuredIndex * el.clientWidth;
-  }, [games.length]);
+    if (!el || heroGames.length <= 1) return;
+    el.scrollLeft = featuredIndexRef.current * el.clientWidth;
+  }, [heroGames.length]);
+
+  React.useEffect(() => {
+    const onResize = () => {
+      const el = carouselRef.current;
+      if (!el || heroGames.length <= 1) return;
+      el.scrollLeft = featuredIndexRef.current * el.clientWidth;
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [heroGames.length]);
 
   // Auto-advance the hero carousel. Pauses on hover, touch/drag, hidden tab,
   // and prefers-reduced-motion.
   React.useEffect(() => {
-    if (games.length <= 1 || deckHovered || deckDragging || !tabVisible) return;
+    if (heroGames.length <= 1 || deckHovered || deckDragging || !tabVisible) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const t = window.setInterval(() => scrollToFeatured(featuredIndex + 1), 6000);
     return () => window.clearInterval(t);
-  }, [featuredIndex, deckHovered, deckDragging, tabVisible, games.length, scrollToFeatured]);
+  }, [featuredIndex, deckHovered, deckDragging, tabVisible, heroGames.length, scrollToFeatured]);
 
   const handleCarouselScroll = React.useCallback(() => {
     const el = carouselRef.current;
-    if (!el || !el.clientWidth || games.length <= 1) return;
-    const idx = Math.max(0, Math.min(games.length - 1, Math.round(el.scrollLeft / el.clientWidth)));
+    if (!el || !el.clientWidth || heroGames.length <= 1) return;
+    const idx = Math.max(0, Math.min(heroGames.length - 1, Math.round(el.scrollLeft / el.clientWidth)));
     setFeaturedIndex((prev) => (prev === idx ? prev : idx));
-  }, [games.length]);
+  }, [heroGames.length]);
 
   type BinderViewMode = 'grid-2' | 'grid-3' | 'list';
   const [binderView, setBinderView] = React.useState<BinderViewMode>(() => {
@@ -254,25 +281,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       .map((id) => games.find((g) => g.id === id))
       .filter((g): g is Game => Boolean(g));
   }, [recentGameIds, games]);
-
-  // ── Blurred Background of Installed ROMs (GPU-capped 4 tiles) ──
-  // Pool is shuffled once per library change; rotating by featuredIndex makes
-  // the backdrop drift gently as the hero carousel cycles instead of flashing.
-  const shuffledPool = React.useMemo(() => {
-    return [...games].sort(() => 0.5 - Math.random());
-  }, [games]);
-
-  const bgGames = React.useMemo(() => {
-    if (games.length === 0 || !featuredGame) return [];
-    const rest = shuffledPool.filter((g) => g.id !== featuredGame.id);
-    const selected: Game[] = [featuredGame];
-    if (rest.length > 0) {
-      for (let i = 0; i < 3; i++) {
-        selected.push(rest[(featuredIndex + i) % rest.length]);
-      }
-    }
-    return selected;
-  }, [featuredGame, featuredIndex, shuffledPool]);
 
   // ── Mobile Overflow Menu & Custom Sort Popover ─────────────────────────
   const [actionsMenuOpen, setActionsMenuOpen] = React.useState(false);
@@ -470,7 +478,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onTouchStart={() => setDeckDragging(true)}
             onTouchEnd={() => setDeckDragging(false)}
             onTouchCancel={() => setDeckDragging(false)}
-            aria-label={games.length > 1 ? `Featured game carousel, game ${featuredIndex + 1} of ${games.length}. Swipe to change.` : 'Featured game'}
+            aria-label={heroGames.length > 1 ? `Featured game carousel, game ${featuredIndex + 1} of ${heroGames.length}. Swipe to change.` : 'Featured game'}
           >
             <div
               ref={carouselRef}
@@ -478,7 +486,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               className="flex w-full overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar"
               style={{ scrollSnapType: 'x mandatory' }}
             >
-              {games.map((slideGame) => (
+              {heroGames.map((slideGame, idx) => (
                 <div
                   key={`hero-slide-${slideGame.id}`}
                   className="min-w-full w-full shrink-0 snap-start snap-always relative min-h-[11.5rem] sm:min-h-[14rem] flex flex-col justify-end"
@@ -487,8 +495,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <div className="absolute inset-0">
                     <GameCoverImage
                       game={slideGame}
+                      showPatchedBadge
                       className="w-full h-full"
-                      imgClassName="hero-art-pan"
+                      imgClassName={idx === featuredIndex ? 'hero-art-pan' : ''}
                     />
                   </div>
 
@@ -527,10 +536,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
 
             {/* Carousel position indicator */}
-            {games.length > 1 && (
+            {heroGames.length > 1 && (
               <div className="absolute bottom-2.5 inset-x-0 z-20 flex items-center justify-center gap-1.5" role="group" aria-label="Featured game carousel position">
-                {games.length <= 8 ? (
-                  games.map((g, i) => (
+                {heroGames.length <= 8 ? (
+                  heroGames.map((g, i) => (
                     <button
                       key={`featured-dot-${g.id}`}
                       onClick={() => scrollToFeatured(i)}
@@ -549,9 +558,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 ) : (
                   <span
                     className="px-1.5 py-0.5 rounded-md text-[10px] font-tabular border bg-black/45 text-white/85 border-white/20"
-                    aria-label={`${featuredIndex + 1} of ${games.length}`}
+                    aria-label={`${featuredIndex + 1} of ${heroGames.length}`}
                   >
-                    {featuredIndex + 1} / {games.length}
+                    {featuredIndex + 1} / {heroGames.length}
                   </span>
                 )}
               </div>
@@ -696,8 +705,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {/* Search Toggle */}
               <button
                 onClick={() => {
+                  cancelSearchDebounce();
                   if (showSearch) {
                     setShowSearch(false);
+                    setInputQuery('');
+                    setDebouncedSearchQuery('');
                     setSearchQuery('');
                   } else {
                     setShowSearch(true);
@@ -720,12 +732,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           {showSearch && (
             <input
               type="text"
-              value={debouncedSearchQuery}
+              value={inputQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') {
+                  cancelSearchDebounce();
                   setShowSearch(false);
-                  handleSearchChange('');
+                  setInputQuery('');
+                  setDebouncedSearchQuery('');
+                  setSearchQuery('');
                 }
               }}
               placeholder="Search library…"

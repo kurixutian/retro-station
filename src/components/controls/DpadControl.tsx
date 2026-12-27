@@ -53,7 +53,7 @@ export const DpadControl: React.FC<DpadControlProps> = ({
       window.removeEventListener('resize', refreshDpadRect);
       window.removeEventListener('orientationchange', refreshDpadRect);
     };
-  }, [isLandscape, dpadLayout, customizing]);
+  }, [isLandscape, dpadLayout?.x, dpadLayout?.y, dpadLayout?.s, customizing]);
 
   const syncDpadArmVisuals = React.useCallback((mask: number) => {
     const arms = dpadArmRefs.current;
@@ -165,7 +165,7 @@ export const DpadControl: React.FC<DpadControlProps> = ({
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
-      if (activeDpadTouchId.current !== null) {
+      if (activeDpadTouchId.current !== null || activeDpadPointerId.current !== null) {
         releaseDpadAll();
       }
     };

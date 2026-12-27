@@ -4,6 +4,7 @@
 
 class HapticsService {
   private enabled: boolean;
+  private lastTriggerAt = 0;
 
   constructor() {
     this.enabled = true;
@@ -41,12 +42,13 @@ class HapticsService {
   public trigger(pattern: number | number[] = 10) {
     if (!this.enabled) return;
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
-    if (!('vibrate' in navigator)) return;
-    queueMicrotask(() => {
-      try {
-        navigator.vibrate(pattern);
-      } catch {}
-    });
+    if (typeof navigator.vibrate !== 'function') return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - this.lastTriggerAt < 20) return;
+    this.lastTriggerAt = now;
+    try {
+      navigator.vibrate(pattern);
+    } catch {}
   }
 
   /** Quick, crisp tactile click for action buttons (A, B, X, Y, Select, Start) */
@@ -67,11 +69,6 @@ class HapticsService {
   /** Double pulse for toggles (2x Speed, Pause, Rewind) */
   public toggle() {
     this.trigger([10, 30, 12]);
-  }
-
-  /** Strong bump for save state operations and cartridge management */
-  public bump() {
-    this.trigger(25);
   }
 }
 

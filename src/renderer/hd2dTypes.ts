@@ -29,15 +29,15 @@ export type PixelArtMaterialFilter = 'nearest' | 'sharp-bilinear';
 export interface Tier3Config {
   /** Optional external/demo scene-pack override (false by default; Tier 3 runs full-screen Octopath Diorama) */
   useHd2dSliceFixture: boolean;
-  /** 3D ground/world tilt angle in degrees (0..24, default 15) */
+  /** 3D ground/world tilt angle in degrees (0..18, default 12) */
   dioramaTilt: number;
-  /** Shallow miniature tilt-shift DoF blur strength at far/near edges (0..1, default 0.58) */
+  /** Shallow miniature tilt-shift DoF blur strength at far/near edges (0..1, default 0.52) */
   dioramaDof: number;
-  /** Warm golden-hour directional sunlight + deep cool shadow contrast (0..1.2, default 0.68) */
+  /** Warm golden-hour directional sunlight + deep cool shadow contrast (0..1.2, default 0.62) */
   sunWarmth: number;
-  /** Luminous HD-2D bright-pass bloom strength (0..0.6, default 0.26) */
+  /** Luminous HD-2D bright-pass bloom strength (0..0.6, default 0.18) */
   octopathBloom: number;
-  /** Subtle drifting 3D golden light motes / forest spores (0..1, default 0.52) */
+  /** Subtle drifting 3D golden light motes / forest spores (0..1, default 0.48) */
   particles: number;
   /** Cinematic diorama lens corner vignette (0..0.65, default 0.34) */
   dioramaVignette: number;
@@ -568,13 +568,24 @@ export function validateHd2dScenePack(
             clamp(s.uvRect[3], 0.001, 1, 1),
           ]
         : [0, 0, 1, 1];
+    const frameCount = Math.max(1, Math.min(32, Math.floor(Number(s.frameCount) || 1)));
+    if (
+      role === 'world-sprite' &&
+      (uvRect[0] + frameCount * uvRect[2] > 1.001 || uvRect[1] + uvRect[3] > 1.001)
+    ) {
+      return {
+        ok: false,
+        normalized: null,
+        error: `Sprite "${String(s.id || i)}" uvRect/frameCount exceeds spriteAtlas bounds [0,1].`,
+      };
+    }
     sprites.push({
       id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `sprite-${i}`,
       role,
       anchor: [s.anchor[0], s.anchor[1], s.anchor[2]],
       size: [s.size[0], s.size[1]],
       uvRect,
-      frameCount: Math.max(1, Math.min(32, Math.floor(Number(s.frameCount) || 1))),
+      frameCount,
       fps: clamp(s.fps, 0, 30, 4),
       castShadow: s.castShadow !== false,
       cameraFacing: s.cameraFacing !== false,

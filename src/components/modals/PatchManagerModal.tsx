@@ -74,26 +74,47 @@ export const PatchManagerModal: React.FC<PatchManagerModalProps> = ({
   const patchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setPatchedResult(null);
+      return;
+    }
     setErrorMsg(null);
     setPatchedResult(null);
     setImportedToLibrary(false);
-    setUpdatedExisting(false);
     setUpdatedExisting(false);
     if (initialGameId && libraryRoms.some((g) => g.id === initialGameId)) {
       setRomSourceMode('library');
       setSelectedGameId(initialGameId);
       setUpdateTargetGameId(initialGameId);
-    } else if (libraryRoms.length > 0 && !selectedGameId) {
-      setRomSourceMode('library');
-      setSelectedGameId(libraryRoms[0].id);
-      setUpdateTargetGameId(libraryRoms[0].id);
-    } else if (libraryRoms.length === 0) {
+    } else if (libraryRoms.length > 0) {
+      if (!selectedGameId || !libraryRoms.some((g) => g.id === selectedGameId)) {
+        setRomSourceMode('library');
+        setSelectedGameId(libraryRoms[0].id);
+      }
+      if (!updateTargetGameId || !libraryRoms.some((g) => g.id === updateTargetGameId)) {
+        setUpdateTargetGameId(libraryRoms[0].id);
+      }
+    } else {
       setRomSourceMode('file');
-    } else if (libraryRoms.length > 0 && !updateTargetGameId) {
-      setUpdateTargetGameId(libraryRoms[0].id);
+      setSelectedGameId('');
+      setUpdateTargetGameId('');
     }
   }, [isOpen, initialGameId]);
+
+  useEffect(() => {
+    if (libraryRoms.length === 0) {
+      if (selectedGameId) setSelectedGameId('');
+      if (updateTargetGameId) setUpdateTargetGameId('');
+      if (romSourceMode === 'library') setRomSourceMode('file');
+      return;
+    }
+    if (selectedGameId && !libraryRoms.some((g) => g.id === selectedGameId)) {
+      setSelectedGameId(libraryRoms[0].id);
+    }
+    if (updateTargetGameId && !libraryRoms.some((g) => g.id === updateTargetGameId)) {
+      setUpdateTargetGameId(libraryRoms[0].id);
+    }
+  }, [games, selectedGameId, updateTargetGameId, romSourceMode]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -103,8 +124,6 @@ export const PatchManagerModal: React.FC<PatchManagerModalProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
 
   const isLight = Boolean(theme?.isLight);
   const selectedLibraryGame = libraryRoms.find((g) => g.id === selectedGameId) || null;
@@ -147,7 +166,7 @@ export const PatchManagerModal: React.FC<PatchManagerModalProps> = ({
 
       const patchBytes = new Uint8Array(await patchFile.arrayBuffer());
       const result = applyRomPatch(sourceBytes, patchBytes);
-      const suggestedName = buildPatchedRomFileName(baseRomName, patchFile.name);
+      const suggestedName = buildPatchedRomFileName(baseRomName, patchFile.name, result.metadata);
 
       setOutputFileName(suggestedName);
       setPatchedResult({
@@ -167,9 +186,14 @@ export const PatchManagerModal: React.FC<PatchManagerModalProps> = ({
   const buildPatchedFile = (): File | null => {
     if (!patchedResult) return null;
     const cleanName = outputFileName.trim() || patchedResult.fileName;
-    const copy = new Uint8Array(patchedResult.bytes.length);
-    copy.set(patchedResult.bytes);
-    return new File([copy.buffer], cleanName, { type: 'application/octet-stream' });
+    const b = patchedResult.bytes;
+    const buf =
+      b.byteOffset === 0 &&
+      b.byteLength === b.buffer.byteLength &&
+      b.buffer instanceof ArrayBuffer
+        ? b.buffer
+        : b.slice().buffer;
+    return new File([buf], cleanName, { type: 'application/octet-stream' });
   };
 
   const handleDownloadPatched = async (chooseLocation = false) => {
@@ -187,10 +211,13 @@ export const PatchManagerModal: React.FC<PatchManagerModalProps> = ({
   const handleImportPatched = async () => {
     const file = buildPatchedFile();
     if (!file) return;
+    setErrorMsg(null);
     setIsImporting(true);
     try {
       await onImportPatchedRom(file);
       setImportedToLibrary(true);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to add patched ROM to library.');
     } finally {
       setIsImporting(false);
     }
@@ -199,10 +226,13 @@ export const PatchManagerModal: React.FC<PatchManagerModalProps> = ({
   const handleUpdateExisting = async () => {
     const file = buildPatchedFile();
     if (!file || !onUpdateExistingGameRom || !updateTargetGameId) return;
+    setErrorMsg(null);
     setIsUpdatingExisting(true);
     try {
       await onUpdateExistingGameRom(updateTargetGameId, file);
       setUpdatedExisting(true);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to update existing game ROM.');
     } finally {
       setIsUpdatingExisting(false);
     }

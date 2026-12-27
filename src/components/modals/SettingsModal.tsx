@@ -75,7 +75,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenCloudSync,
   onOpenControls,
   rendererDiagnostics = null,
-  appVersion = '1.3.2',
+  appVersion,
   availableUpdate = null,
   checkingUpdate = false,
   onCheckForUpdates,
@@ -156,8 +156,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, activePanel, onClose]);
-
-  if (!isOpen) return null;
 
   const canScopeGame = Boolean(activeGame?.real && activeGame?.id);
   const targetGameId = canScopeGame && scopePerGame ? activeGame!.id : null;
@@ -243,6 +241,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       labelledBy="settings-dialog-title"
+      closeOnScrim
       panelClassName={`w-full max-w-xl max-h-[88vh] shadow-xl ${
         theme.isLight
           ? 'bg-[#eae6dd] border-[#cfcac0] text-[#121214]'
@@ -1351,7 +1350,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               : 'Check for Updates'}
                         </div>
                         <div className={`text-[11px] ${theme.isLight ? 'text-stone-600' : 'text-zinc-400'}`}>
-                          {availableUpdate ? 'Tap below to view release, or tap to re-check' : `Installed: v${appVersion}`}
+                          {availableUpdate
+                            ? 'Tap below to view release, or tap to re-check'
+                            : appVersion
+                              ? `Installed: v${appVersion}`
+                              : 'Tap to check for updates'}
                         </div>
                       </div>
                     </div>

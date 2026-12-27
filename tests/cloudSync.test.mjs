@@ -1,85 +1,99 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import {
+  keyToDriveFilename,
+  driveFilenameToKey,
+} from '../src/services/cloud/driveApi.ts';
+import {
+  uint8ArrayToBase64,
+  base64ToUint8Array,
+} from '../src/services/storage/binary.ts';
 
-// Helper replicate of mergeAndDeduplicateGames core logic
-function deduplicateGames(localList, remoteList = [], deletedIds = []) {
-  const deletedSet = new Set(deletedIds);
-  const result = [];
-
-  const getKey = (g) => {
-    const titleKey = g?.title && g?.core ? `${String(g.title).trim().toLowerCase()}::${String(g.core).toLowerCase()}` : null;
-    const fileKey = g?.fileName ? String(g.fileName).trim().toLowerCase() : null;
-    const idKey = g?.id ? String(g.id).trim().toLowerCase() : null;
-    const crcKey = g?.crc32 ? String(g.crc32).trim().toLowerCase() : null;
-    return { idKey, fileKey, titleKey, crcKey };
-  };
-
-  const findExistingIndex = (g) => {
-    if (!g) return -1;
-    const gKeys = getKey(g);
-    return result.findIndex((item) => {
-      const itemKeys = getKey(item);
-      if (gKeys.idKey && itemKeys.idKey && gKeys.idKey === itemKeys.idKey) return true;
-      if (gKeys.fileKey && itemKeys.fileKey && gKeys.fileKey === itemKeys.fileKey) return true;
-      if (gKeys.titleKey && itemKeys.titleKey && gKeys.titleKey === itemKeys.titleKey) return true;
-      if (gKeys.crcKey && itemKeys.crcKey && gKeys.crcKey === itemKeys.crcKey) return true;
-      return false;
-    });
-  };
-
-  for (const g of remoteList) {
-    if (!g || !g.id || deletedSet.has(g.id)) continue;
-    const idx = findExistingIndex(g);
-    if (idx >= 0) result[idx] = { ...result[idx], ...g };
-    else result.push({ ...g });
-  }
-
-  for (const g of localList) {
-    if (!g || !g.id || deletedSet.has(g.id)) continue;
-    const idx = findExistingIndex(g);
-    if (idx >= 0) result[idx] = { ...g, ...result[idx] };
-    else result.push({ ...g });
-  }
-
-  return result;
+async function loadCloudSyncModule() {
+  const res = await build({
+    entryPoints: ['src/cloudSync.ts'],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'browser',
+    external: ['@capacitor/*'],
+  });
+  const code = `/* ${Math.random()} */\n` + res.outputFiles[0].text;
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 }
 
-test('mergeAndDeduplicateGames deduplicates matching game IDs', () => {
-  const local = [{ id: 'rom_123', title: 'Pokemon Red', core: 'gambatte' }];
-  const remote = [{ id: 'rom_123', title: 'Pokemon Red (Updated)', core: 'gambatte' }];
-  const merged = deduplicateGames(local, remote);
-  assert.equal(merged.length, 1);
-  assert.equal(merged[0].id, 'rom_123');
-  assert.equal(merged[0].title, 'Pokemon Red (Updated)');
+function withMockLocalStorage(initial, fn) {
+  const map = new Map(Object.entries(initial));
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k),
+    },
+  });
+  try {
+    return fn(map);
+  } finally {
+    if (origDesc) Object.defineProperty(globalThis, 'localStorage', origDesc);
+    else delete globalThis.localStorage;
+  }
+}
+
+test('mergeAndDeduplicateGames deduplicates matching game IDs and records aliasIds', async () => {
+  const { mergeAndDeduplicateGames } = await loadCloudSyncModule();
+  withMockLocalStorage({}, () => {
+    const local = [{ id: 'rom_123', title: 'Pokemon Red', core: 'gambatte', crc32: '0xaaaa' }];
+    const remote = [{ id: 'rom_456', title: 'Pokemon Red (Updated)', core: 'gambatte', crc32: '0xaaaa' }];
+    const merged = mergeAndDeduplicateGames(local, remote, true);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].id, 'rom_456');
+    assert.equal(merged[0].title, 'Pokemon Red (Updated)');
+    assert.deepEqual(new Set(merged[0].aliasIds), new Set(['rom_456', 'rom_123']));
+  });
 });
 
-test('mergeAndDeduplicateGames filters tombstoned deleted games', () => {
-  const local = [
-    { id: 'rom_keep', title: 'Zelda', core: 'gambatte' },
-    { id: 'rom_deleted', title: 'Mario', core: 'fceumm' }
-  ];
-  const remote = [{ id: 'rom_deleted', title: 'Mario', core: 'fceumm' }];
-  const merged = deduplicateGames(local, remote, ['rom_deleted']);
-  assert.equal(merged.length, 1);
-  assert.equal(merged[0].id, 'rom_keep');
+test('mergeAndDeduplicateGames with preferRemote=false preserves local edits over remote', async () => {
+  const { mergeAndDeduplicateGames } = await loadCloudSyncModule();
+  withMockLocalStorage({}, () => {
+    const local = [{ id: 'rom_123', title: 'My Custom Title', core: 'gambatte', favorite: true }];
+    const remote = [{ id: 'rom_123', title: 'Old Remote Title', core: 'gambatte', favorite: false, playCount: 5 }];
+    const merged = mergeAndDeduplicateGames(local, remote, false);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].id, 'rom_123');
+    assert.equal(merged[0].title, 'My Custom Title');
+    assert.equal(merged[0].favorite, true);
+    assert.deepEqual(merged[0].aliasIds, ['rom_123']);
+  });
 });
 
-test('base64 byte conversion round-trips correctly', () => {
-  const original = new Uint8Array([0, 1, 2, 250, 255, 42]);
-  const b64 = Buffer.from(original).toString('base64');
-  const restored = new Uint8Array(Buffer.from(b64, 'base64'));
-  assert.deepEqual(Array.from(restored), Array.from(original));
+test('mergeAndDeduplicateGames filters tombstoned deleted games from localStorage', async () => {
+  const { mergeAndDeduplicateGames } = await loadCloudSyncModule();
+  withMockLocalStorage({ retro_deleted_games: JSON.stringify(['rom_deleted']) }, () => {
+    const local = [
+      { id: 'rom_keep', title: 'Zelda', core: 'gambatte' },
+      { id: 'rom_deleted', title: 'Mario', core: 'fceumm' },
+    ];
+    const remote = [{ id: 'rom_deleted', title: 'Mario', core: 'fceumm' }];
+    const merged = mergeAndDeduplicateGames(local, remote, true);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].id, 'rom_keep');
+  });
+});
+
+test('uint8ArrayToBase64 / base64ToUint8Array round-trip correctly across chunk boundaries', () => {
+  const small = new Uint8Array([0, 1, 2, 250, 255, 42]);
+  assert.deepEqual(Array.from(base64ToUint8Array(uint8ArrayToBase64(small))), Array.from(small));
+
+  const large = new Uint8Array(0x8000 + 137);
+  for (let i = 0; i < large.length; i++) large[i] = i & 0xff;
+  assert.deepEqual(Array.from(base64ToUint8Array(uint8ArrayToBase64(large))), Array.from(large));
 });
 
 test('Google Drive filename encoding round-trips keys with double underscores and colons losslessly', () => {
-  const keyToDriveFilename = (key) => `rs_v2_${encodeURIComponent(key)}.json`;
-  const driveFilenameToKey = (filename) => {
-    if (filename.startsWith('rs_v2_') && filename.endsWith('.json')) {
-      return decodeURIComponent(filename.slice('rs_v2_'.length, -'.json'.length));
-    }
-    return null;
-  };
-
   const trickyKeys = [
     'library_games',
     'retro_games',
@@ -96,7 +110,7 @@ test('Google Drive filename encoding round-trips keys with double underscores an
   }
 });
 
-test('save state serialization strips raw Uint8Array before JSON.stringify and preserves base64 payload', () => {
+test('save state binary payload round-trips cleanly through base64 JSON', () => {
   const localVal = {
     slot: 1,
     gameId: 'rom_0x12345678',
@@ -109,18 +123,15 @@ test('save state serialization strips raw Uint8Array before JSON.stringify and p
     emuState: new Uint8Array([10, 20, 30, 40, 255]),
   };
 
-  const { emuState: rawEmuState, stateData: rawStateData, ...restMeta } = localVal;
-  const serializable = {
-    ...restMeta,
-    emuStateBase64: Buffer.from(rawEmuState).toString('base64'),
-  };
-  const jsonString = JSON.stringify(serializable);
-  const parsed = JSON.parse(jsonString);
+  const { emuState: rawEmuState, ...restMeta } = localVal;
+  const parsed = JSON.parse(
+    JSON.stringify({
+      ...restMeta,
+      emuStateBase64: uint8ArrayToBase64(rawEmuState),
+    })
+  );
 
   assert.equal(parsed.emuState, undefined);
   assert.equal(typeof parsed.emuStateBase64, 'string');
-  const restoredBytes = new Uint8Array(Buffer.from(parsed.emuStateBase64, 'base64'));
-  assert.deepEqual(Array.from(restoredBytes), [10, 20, 30, 40, 255]);
+  assert.deepEqual(Array.from(base64ToUint8Array(parsed.emuStateBase64)), [10, 20, 30, 40, 255]);
 });
-
-

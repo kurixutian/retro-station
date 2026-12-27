@@ -16,12 +16,27 @@ if (rootEnvFile.exists()) {
         }
     }
 }
-def releaseStorePath = System.getenv('ANDROID_KEYSTORE_PATH') ?: releaseSigningProps.getProperty('ANDROID_KEYSTORE_PATH')
-def releaseStorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: releaseSigningProps.getProperty('ANDROID_KEYSTORE_PASSWORD')
-def releaseKeyAlias = System.getenv('ANDROID_KEY_ALIAS') ?: releaseSigningProps.getProperty('ANDROID_KEY_ALIAS')
-def releaseKeyPassword = System.getenv('ANDROID_KEY_PASSWORD') ?: releaseSigningProps.getProperty('ANDROID_KEY_PASSWORD')
+def releaseStorePath = providers.environmentVariable('ANDROID_KEYSTORE_PATH').orNull ?: releaseSigningProps.getProperty('ANDROID_KEYSTORE_PATH')
+def releaseStorePassword = providers.environmentVariable('ANDROID_KEYSTORE_PASSWORD').orNull ?: releaseSigningProps.getProperty('ANDROID_KEYSTORE_PASSWORD')
+def releaseKeyAlias = providers.environmentVariable('ANDROID_KEY_ALIAS').orNull ?: releaseSigningProps.getProperty('ANDROID_KEY_ALIAS')
+def releaseKeyPassword = providers.environmentVariable('ANDROID_KEY_PASSWORD').orNull ?: releaseSigningProps.getProperty('ANDROID_KEY_PASSWORD')
 def releaseStoreFile = releaseStorePath ? (new File(releaseStorePath).isAbsolute() ? new File(releaseStorePath) : rootProject.file("../${releaseStorePath}")) : null
 def hasReleaseSigning = releaseStoreFile != null && releaseStoreFile.exists() && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
+def allowUnsignedProp = providers.gradleProperty('allowUnsignedRelease').orNull
+def allowUnsignedRelease = allowUnsignedProp != null && !"false".equalsIgnoreCase(allowUnsignedProp.trim())
+
+if (!hasReleaseSigning && !allowUnsignedRelease) {
+    def isReleaseBuild = gradle.startParameter.taskNames.any { taskName ->
+        def lower = taskName.toLowerCase()
+        (lower.contains('assemble') || lower.contains('bundle')) && lower.contains('release')
+    }
+    if (isReleaseBuild) {
+        throw new GradleException(
+            "Release signing credentials missing. Set ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, " +
+            "ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD (env or ../.env), or pass -PallowUnsignedRelease."
+        )
+    }
+}
 
 android {
     namespace = "com.retrostation.app"
@@ -30,9 +45,12 @@ android {
         applicationId "com.retrostation.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 12
-        versionName "1.3.3"
+        versionCode 13
+        versionName "1.3.4"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -62,7 +80,8 @@ android {
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.release
             }
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
     }

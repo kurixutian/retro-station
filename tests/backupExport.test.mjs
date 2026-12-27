@@ -98,14 +98,18 @@ test('createBackupFile excludes ROM binaries, compresses large melonds state, an
   });
   store.set('library_games', [{ id: 'g1', title: 'HeartGold', core: 'melonds', real: true }]);
 
-  const origLS = globalThis.localStorage;
+  const origLSDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const origIDB = globalThis.indexedDB;
   const lsMap = new Map([['retro_games', JSON.stringify([{ id: 'g1', title: 'HeartGold', core: 'melonds', real: true }])]]);
-  globalThis.localStorage = {
-    getItem: (k) => lsMap.get(k) ?? null,
-    setItem: (k, v) => lsMap.set(k, String(v)),
-    removeItem: (k) => lsMap.delete(k),
-  };
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: {
+      getItem: (k) => lsMap.get(k) ?? null,
+      setItem: (k, v) => lsMap.set(k, String(v)),
+      removeItem: (k) => lsMap.delete(k),
+    },
+  });
   globalThis.indexedDB = {
     open: () => {
       const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
@@ -170,7 +174,8 @@ test('createBackupFile excludes ROM binaries, compresses large melonds state, an
     assert.equal(bad.ok, false);
     assert.match(bad.error, /Invalid JSON/);
   } finally {
-    globalThis.localStorage = origLS;
+    if (origLSDesc) Object.defineProperty(globalThis, 'localStorage', origLSDesc);
+    else delete globalThis.localStorage;
     globalThis.indexedDB = origIDB;
   }
 });
@@ -202,13 +207,17 @@ test('createBackupFile includes GBA/GBC/GB/SNES ROM binaries <= 100 MB while ski
     { id: 'gba_1', title: 'Emerald', core: 'mgba', shortSystem: 'GBA', real: true },
   ]);
 
-  const origLS = globalThis.localStorage;
+  const origLSDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const origIDB = globalThis.indexedDB;
-  globalThis.localStorage = {
-    getItem: () => null,
-    setItem: () => {},
-    removeItem: () => {},
-  };
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    },
+  });
   globalThis.indexedDB = {
     open: () => {
       const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
@@ -247,7 +256,8 @@ test('createBackupFile includes GBA/GBC/GB/SNES ROM binaries <= 100 MB while ski
     assert.ok(backup.items['srm:nds_1'], 'NDS SRAM save must be preserved');
     assert.ok(backup.items['rom:gba_1'], 'GBA ROM binary must be included');
   } finally {
-    globalThis.localStorage = origLS;
+    if (origLSDesc) Object.defineProperty(globalThis, 'localStorage', origLSDesc);
+    else delete globalThis.localStorage;
     globalThis.indexedDB = origIDB;
   }
 });
@@ -263,19 +273,23 @@ test('buildBackupZipBlob and importBackupArchiveOrJson round-trip uncompressed S
   store.set('state:nds_zip:melonds:1', stateObj);
   store.set('library_games', [{ id: 'nds_zip', title: 'SoulSilver', fileName: 'SoulSilver.nds', core: 'melonds', real: true }]);
 
-  const origLS = globalThis.localStorage;
+  const origLSDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const origIDB = globalThis.indexedDB;
   const lsMap = new Map([
     ['retro_games', JSON.stringify([{ id: 'nds_zip', title: 'SoulSilver', fileName: 'SoulSilver.nds', core: 'melonds', real: true }])],
     ['retro_theme', 'emerald'],
   ]);
-  globalThis.localStorage = {
-    get length() { return lsMap.size; },
-    key: (i) => Array.from(lsMap.keys())[i] ?? null,
-    getItem: (k) => lsMap.get(k) ?? null,
-    setItem: (k, v) => lsMap.set(k, String(v)),
-    removeItem: (k) => lsMap.delete(k),
-  };
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: {
+      get length() { return lsMap.size; },
+      key: (i) => Array.from(lsMap.keys())[i] ?? null,
+      getItem: (k) => lsMap.get(k) ?? null,
+      setItem: (k, v) => lsMap.set(k, String(v)),
+      removeItem: (k) => lsMap.delete(k),
+    },
+  });
   globalThis.indexedDB = {
     open: () => {
       const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
@@ -340,7 +354,8 @@ test('buildBackupZipBlob and importBackupArchiveOrJson round-trip uncompressed S
     assert.deepEqual(store.get('srm:nds_zip'), srmSave);
     assert.deepEqual(store.get('state:nds_zip:melonds:1').emuState, new Uint8Array([0x4d, 0x45, 0x4c, 0x4e]));
   } finally {
-    globalThis.localStorage = origLS;
+    if (origLSDesc) Object.defineProperty(globalThis, 'localStorage', origLSDesc);
+    else delete globalThis.localStorage;
     globalThis.indexedDB = origIDB;
   }
 });

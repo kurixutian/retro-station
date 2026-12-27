@@ -10,7 +10,8 @@
 //     are serialized as base64 inside valid JSON and restored to exact
 //     `Uint8Array` instances on pull (fixes the old JSON.stringify Uint8Array
 //     and binary `.srm` corruption bugs).
-//   - ROM binaries are NEVER uploaded (prevents 20-50 MB mobile timeouts).
+//   - ROM binaries sync optionally via resumable raw binary upload when
+//     enabled per device (disabled only when the user opts out).
 //   - Access tokens are cached with their expiry timestamp so page reloads
 //     within the hour stay connected; expired sessions surface `needs_reauth`
 //     cleanly and reconnect in one tap.
@@ -38,21 +39,21 @@ import {
   UploadedFileInfo,
   DriveUnauthorizedError,
   listAppDataFiles as rawListAppDataFiles,
-  downloadDriveJson,
-  downloadDriveBinary as rawDownloadDriveBinary,
-  uploadDriveBinary,
-  uploadDriveJson,
-  deleteDriveFile,
+  downloadDriveJson as rawDownloadDriveJson,
+  downloadDriveBlob as rawDownloadDriveBlob,
+  uploadDriveBinary as rawUploadDriveBinary,
+  uploadDriveJson as rawUploadDriveJson,
+  deleteDriveFile as rawDeleteDriveFile,
 } from './services/cloud/driveApi';
 import {
   SETTINGS_SYNC_KEY,
   collectSettingsSnapshot,
   applySettingsSnapshot,
+  applySettingsSnapshotDetailed,
   isRomSyncEnabled,
   setRomSyncEnabledStorage,
   findLocalGame,
   blobSizeOf,
-  getOrCreateDeviceId,
 } from './services/cloud/settingsSync';
 
 export {
@@ -127,7 +128,6 @@ const CAP_SRAM_BYTES = 5 * 1024 * 1024;   // 5 MB SRAM/RTC bytes
 const CAP_COVER_BYTES = 1024 * 1024;      // 1 MB cover data URL
 const CAP_ROM_BYTES = 600 * 1024 * 1024;  // 600 MB per ROM binary (covers 512 MB NDS ROMs)
 const MAX_CONCURRENT_PULLS = 4;
-const ROM_UPLOAD_CHUNK_BYTES = 6 * 1024 * 1024; // resumable-upload chunk size
 
 export function setRomSyncEnabled(enabled: boolean): void {
   setRomSyncEnabledStorage(enabled);
@@ -294,11 +294,21 @@ export async function loadGisScript(): Promise<boolean> {
     }
     const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]');
     if (existing) {
-      existing.addEventListener('load', () => resolve(true));
-      existing.addEventListener('error', () => {
-        gisLoadingPromise = null;
-        resolve(false);
-      });
+      if (window.google?.accounts?.oauth2) {
+        resolve(true);
+        return;
+      }
+      let done = false;
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (!ok) gisLoadingPromise = null;
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(Boolean(window.google?.accounts?.oauth2)), 15_000);
+      existing.addEventListener('load', () => finish(true), { once: true });
+      existing.addEventListener('error', () => finish(false), { once: true });
       return;
     }
     const script = document.createElement('script');
@@ -322,8 +332,22 @@ export async function loadGisScript(): Promise<boolean> {
 // ============================================================================
 
 const PKCE_VERIFIER_KEY = 'retro_pkce_verifier';
+const OAUTH_STATE_KEY = 'retro_oauth_state';
 // Custom scheme redirect URI for Capacitor Browser plugin (matches AndroidManifest intent filter)
 const REDIRECT_URI = 'com.retrostation.app:/oauth2redirect';
+
+async function getNativeRedirectUri(): Promise<string> {
+  const envRedirect = (import.meta as any).env?.VITE_GOOGLE_REDIRECT_URI;
+  if (envRedirect && String(envRedirect).trim()) return String(envRedirect).trim();
+  if (isCapacitorNative()) {
+    try {
+      const { App } = await import('@capacitor/app');
+      const info = await App.getInfo();
+      if (info?.id) return `${info.id}:/oauth2redirect`;
+    } catch {}
+  }
+  return REDIRECT_URI;
+}
 
 function isCapacitorNative(): boolean {
   return typeof window !== 'undefined' && (window as any).Capacitor?.isNativePlatform?.() === true;
@@ -338,6 +362,12 @@ const ANDROID_CLIENT_ID = '812701015700-q01748676a4kl199qnp2uuo6u8um05u2.apps.go
 
 function getPlatformClientId(): string {
   if (isCapacitorNative()) {
+    try {
+      const custom = localStorage.getItem(CLIENT_ID_STORAGE_KEY);
+      if (custom && custom.trim()) return custom.trim();
+    } catch {}
+    const envAndroid = (import.meta as any).env?.VITE_GOOGLE_ANDROID_CLIENT_ID;
+    if (envAndroid && String(envAndroid).trim()) return String(envAndroid).trim();
     return ANDROID_CLIENT_ID || getGoogleClientId();
   }
   return getGoogleClientId();
@@ -360,6 +390,7 @@ async function generatePKCEPair(): Promise<{ verifier: string; challenge: string
 
 export function parseOAuthRedirectUrl(
   url: string,
+  expectedState?: string | null,
   redirectUri = REDIRECT_URI
 ): { code: string } | { error: string } | null {
   if (!url || !url.startsWith(redirectUri)) return null;
@@ -369,12 +400,18 @@ export function parseOAuthRedirectUrl(
     const desc = parsed.searchParams.get('error_description') || oauthError;
     return { error: `Google sign-in failed: ${desc}` };
   }
+  if (expectedState) {
+    const returnedState = parsed.searchParams.get('state');
+    if (!returnedState || returnedState !== expectedState) {
+      return { error: 'OAuth state mismatch — please try signing in again' };
+    }
+  }
   const code = parsed.searchParams.get('code');
   if (!code) return { error: 'OAuth canceled or no code returned' };
   return { code };
 }
 
-async function waitForOAuthRedirect(authUrl: string): Promise<string> {
+async function waitForOAuthRedirect(authUrl: string, expectedState?: string, redirectUri = REDIRECT_URI): Promise<string> {
   const { Browser } = await import('@capacitor/browser');
   const { App } = await import('@capacitor/app');
 
@@ -410,7 +447,16 @@ async function waitForOAuthRedirect(authUrl: string): Promise<string> {
     try {
       urlHandle = await App.addListener('appUrlOpen', ({ url }) => {
         try {
-          const parsed = parseOAuthRedirectUrl(url);
+          const stateToCheck =
+            expectedState ??
+            (() => {
+              try {
+                return sessionStorage.getItem(OAUTH_STATE_KEY) || localStorage.getItem(OAUTH_STATE_KEY);
+              } catch {
+                return null;
+              }
+            })();
+          const parsed = parseOAuthRedirectUrl(url, stateToCheck, redirectUri);
           if (!parsed) return;
           Browser.close().catch(() => {});
           if ('error' in parsed) {
@@ -446,25 +492,39 @@ async function getAccessTokenNative(): Promise<string> {
   }
 
   const { verifier, challenge } = await generatePKCEPair();
+  const stateBytes = crypto.getRandomValues(new Uint8Array(16));
+  const state = base64URLEncode(stateBytes.buffer);
   localStorage.setItem(PKCE_VERIFIER_KEY, verifier);
+  try {
+    localStorage.setItem(OAUTH_STATE_KEY, state);
+  } catch {}
+  try {
+    sessionStorage.setItem(OAUTH_STATE_KEY, state);
+  } catch {}
 
+  const redirectUri = await getNativeRedirectUri();
   const scope = 'openid email profile https://www.googleapis.com/auth/drive.appdata';
   const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?` +
     `client_id=${encodeURIComponent(clientId)}` +
-    `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}` +
+    `&redirect_uri=${encodeURIComponent(redirectUri)}` +
     `&response_type=code` +
     `&scope=${encodeURIComponent(scope)}` +
     `&access_type=offline` +
     `&prompt=consent` +
+    `&state=${encodeURIComponent(state)}` +
     `&code_challenge=${challenge}` +
     `&code_challenge_method=S256`;
 
   let code: string;
   try {
-    code = await waitForOAuthRedirect(authUrl);
-  } catch (err) {
-    localStorage.removeItem(PKCE_VERIFIER_KEY);
-    throw err;
+    code = await waitForOAuthRedirect(authUrl, state, redirectUri);
+  } finally {
+    try {
+      localStorage.removeItem(OAUTH_STATE_KEY);
+    } catch {}
+    try {
+      sessionStorage.removeItem(OAUTH_STATE_KEY);
+    } catch {}
   }
 
   const verifierStored = localStorage.getItem(PKCE_VERIFIER_KEY) || verifier;
@@ -476,7 +536,7 @@ async function getAccessTokenNative(): Promise<string> {
     body: new URLSearchParams({
       code,
       client_id: clientId,
-      redirect_uri: REDIRECT_URI,
+      redirect_uri: redirectUri,
       grant_type: 'authorization_code',
       code_verifier: verifierStored,
     }),
@@ -518,6 +578,7 @@ async function refreshAccessTokenNative(): Promise<string> {
     Date.now() + (expiresInSec - 60) * 1000,
     data.refresh_token || stored.refreshToken
   );
+  tokenExpiresAt = loadStoredToken()?.expiresAt || Date.now() + 3500_000;
   return data.access_token;
 }
 
@@ -647,9 +708,15 @@ export async function ensureToken(interactive = false): Promise<string | null> {
 
   return new Promise<string | null>((resolve) => {
     let settled = false;
+    const timeoutId = setTimeout(() => {
+      if (settled) return;
+      setStatus(getCachedUserProfile() ? 'needs_reauth' : 'unlinked', 'Google sign-in timed out');
+      finish(null);
+    }, 120_000);
     const finish = (token: string | null) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timeoutId);
       resolve(token);
     };
 
@@ -714,11 +781,6 @@ export async function signOutGoogle(): Promise<void> {
   const tok = inMemoryAccessToken;
   inMemoryAccessToken = null;
   tokenExpiresAt = 0;
-  saveStoredToken(null, 0);
-  setCachedUserProfile(null);
-  try {
-    localStorage.removeItem(LAST_SYNC_TIME_KEY);
-  } catch (e) {}
 
   if (isCapacitorNative()) {
     await revokeAccessNative();
@@ -727,6 +789,12 @@ export async function signOutGoogle(): Promise<void> {
       window.google.accounts.oauth2.revoke(tok, () => {});
     } catch (e) {}
   }
+
+  saveStoredToken(null, 0);
+  setCachedUserProfile(null);
+  try {
+    localStorage.removeItem(LAST_SYNC_TIME_KEY);
+  } catch (e) {}
   setStatus('unlinked', 'Disconnected from Google Drive');
 }
 
@@ -942,11 +1010,7 @@ export function mergeAndDeduplicateGames(
         const aliases = Array.from(
           new Set([...(result[idx].aliasIds || []), ...(g.aliasIds || []), result[idx].id, g.id])
         );
-        if (!preferRemote) {
-          result[idx] = { ...result[idx], ...g, aliasIds: aliases };
-        } else {
-          result[idx] = { ...result[idx], aliasIds: aliases };
-        }
+        result[idx] = { ...result[idx], aliasIds: aliases };
       } else {
         result.push({ ...g });
       }
@@ -954,15 +1018,6 @@ export function mergeAndDeduplicateGames(
   }
 
   return result.filter((g) => g && g.id && !deletedSet.has(g.id));
-}
-
-function areByteArraysEqual(a: Uint8Array | null, b: Uint8Array | null): boolean {
-  if (!a || !b) return a === b;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
 }
 
 // ============================================================================
@@ -973,6 +1028,8 @@ interface SyncMeta {
   updatedAt: number;
   pendingUpload?: boolean;
   fileId?: string;
+  deleted?: boolean;
+  baseRemoteUpdatedAt?: number;
 }
 
 function getLocalMetaMap(): Record<string, SyncMeta> {
@@ -989,6 +1046,21 @@ function saveLocalMetaMap(map: Record<string, SyncMeta>) {
   } catch (e) {}
 }
 
+export function recordDeletedItem(key: string): void {
+  if (!key || !isSyncableKey(key)) return;
+  const map = getLocalMetaMap();
+  map[key] = {
+    updatedAt: Date.now(),
+    pendingUpload: true,
+    deleted: true,
+    fileId: map[key]?.fileId,
+    baseRemoteUpdatedAt: map[key]?.baseRemoteUpdatedAt,
+  };
+  saveLocalMetaMap(map);
+  const isUrgentSave = key.startsWith('state:') || key.startsWith('srm:') || key.startsWith('rtc:');
+  triggerDebouncedCloudSync(isUrgentSave ? 2500 : 8000, isUrgentSave);
+}
+
 export async function markLocalSaveModified(key: string): Promise<void> {
   if (key.startsWith('autosave:')) return;
   if (key.startsWith('rom:')) {
@@ -1000,6 +1072,7 @@ export async function markLocalSaveModified(key: string): Promise<void> {
     ...map[key],
     updatedAt: Date.now(),
     pendingUpload: true,
+    deleted: false,
   };
   saveLocalMetaMap(map);
   // Save states and battery saves sync quickly (2.5s) even while in-game
@@ -1086,30 +1159,87 @@ if (typeof window !== 'undefined') {
 // GOOGLE DRIVE REST API HELPERS (appDataFolder)
 // ============================================================================
 
-async function listAppDataFiles(token: string): Promise<DriveFileEntry[]> {
+let pendingRefreshPromise: Promise<string | null> | null = null;
+
+async function recoverFromUnauthorized(): Promise<string | null> {
+  if (pendingRefreshPromise) return pendingRefreshPromise;
+  inMemoryAccessToken = null;
+  tokenExpiresAt = 0;
+  pendingRefreshPromise = (async () => {
+    if (isCapacitorNative()) {
+      try {
+        const raw = localStorage.getItem(TOKEN_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed?.refreshToken) {
+          const refreshed = await refreshAccessTokenNative();
+          inMemoryAccessToken = refreshed;
+          return refreshed;
+        }
+      } catch (e) {
+        console.warn('[CloudSync] Native refresh after 401 failed:', e);
+      }
+    }
+    saveStoredToken(null, 0);
+    setStatus('needs_reauth', 'Session expired — tap Reconnect');
+    return null;
+  })();
   try {
-    return await rawListAppDataFiles(token);
+    return await pendingRefreshPromise;
+  } finally {
+    pendingRefreshPromise = null;
+  }
+}
+
+async function withDriveAuthRetry<T>(
+  token: string,
+  fn: (activeToken: string) => Promise<T>
+): Promise<T> {
+  const activeToken = inMemoryAccessToken || token;
+  try {
+    return await fn(activeToken);
   } catch (err) {
     if (err instanceof DriveUnauthorizedError) {
-      inMemoryAccessToken = null;
-      saveStoredToken(null, 0);
-      setStatus('needs_reauth', 'Session expired — tap Reconnect');
+      const fresh = await recoverFromUnauthorized();
+      if (fresh) {
+        return await fn(fresh);
+      }
     }
     throw err;
   }
 }
 
-async function downloadDriveBinary(token: string, fileId: string): Promise<Uint8Array | null> {
-  try {
-    return await rawDownloadDriveBinary(token, fileId);
-  } catch (err) {
-    if (err instanceof DriveUnauthorizedError) {
-      inMemoryAccessToken = null;
-      saveStoredToken(null, 0);
-      setStatus('needs_reauth', 'Session expired — tap Reconnect');
-    }
-    throw err;
-  }
+async function listAppDataFiles(token: string): Promise<DriveFileEntry[]> {
+  return withDriveAuthRetry(token, (t) => rawListAppDataFiles(t));
+}
+
+async function downloadDriveJson(token: string, fileId: string): Promise<any> {
+  return withDriveAuthRetry(token, (t) => rawDownloadDriveJson(t, fileId));
+}
+
+async function downloadDriveBlob(token: string, fileId: string): Promise<Blob | null> {
+  return withDriveAuthRetry(token, (t) => rawDownloadDriveBlob(t, fileId));
+}
+
+async function uploadDriveBinary(
+  token: string,
+  filename: string,
+  data: Blob | Uint8Array | ArrayBuffer,
+  existingFileId?: string
+): Promise<UploadedFileInfo> {
+  return withDriveAuthRetry(token, (t) => rawUploadDriveBinary(t, filename, data, existingFileId));
+}
+
+async function uploadDriveJson(
+  token: string,
+  filename: string,
+  jsonString: string,
+  existingFileId?: string
+): Promise<UploadedFileInfo> {
+  return withDriveAuthRetry(token, (t) => rawUploadDriveJson(t, filename, jsonString, existingFileId));
+}
+
+async function deleteDriveFile(token: string, fileId: string): Promise<boolean> {
+  return withDriveAuthRetry(token, (t) => rawDeleteDriveFile(t, fileId));
 }
 
 export interface FetchRomResult {
@@ -1174,11 +1304,6 @@ export async function fetchRomFromCloud(
       entry = romFilesOnDrive.find((f) => driveFilenameToKey(f.name) === crcKey && f.size > 0);
     }
 
-    // 5. If only 1 ROM file exists on Drive, match it
-    if (!entry && romFilesOnDrive.length === 1) {
-      entry = romFilesOnDrive[0];
-    }
-
     if (!entry) {
       return {
         file: null,
@@ -1186,14 +1311,14 @@ export async function fetchRomFromCloud(
       };
     }
 
-    const data = await downloadDriveBinary(token, entry.id);
-    if (!data || !(data instanceof Uint8Array) || data.length === 0) {
+    const blob = await downloadDriveBlob(token, entry.id);
+    if (!blob || blob.size === 0) {
       return { file: null, error: 'ROM file in Cloud Vault is empty or corrupt.' };
     }
 
     const fileName =
       preferredFileName || (meta?.fileName && String(meta.fileName)) || `${gameId}.rom`;
-    const file = new File([data as unknown as BlobPart], fileName, {
+    const file = new File([blob], fileName, {
       type: 'application/octet-stream',
     });
 
@@ -1202,6 +1327,7 @@ export async function fetchRomFromCloud(
     const metaMap = getLocalMetaMap();
     metaMap[targetKey] = {
       updatedAt: entry.updatedAt || Date.now(),
+      baseRemoteUpdatedAt: entry.updatedAt || Date.now(),
       pendingUpload: false,
       fileId: entry.id,
     };
@@ -1254,22 +1380,43 @@ export async function syncNow(forceInteractive = false): Promise<{
 }> {
   if (activeSyncPromise) {
     if (forceInteractive) {
-      await activeSyncPromise.catch(() => {});
-      return executeSync(true);
+      const prior = activeSyncPromise;
+      const chained = (async () => {
+        await prior.catch(() => {});
+        return executeSync(true);
+      })();
+      activeSyncPromise = chained;
+      try {
+        return await chained;
+      } finally {
+        if (activeSyncPromise === chained) {
+          activeSyncPromise = null;
+        }
+      }
     }
     return activeSyncPromise;
   }
-  activeSyncPromise = executeSync(forceInteractive);
+  const run = executeSync(forceInteractive);
+  activeSyncPromise = run;
   try {
-    return await activeSyncPromise;
+    return await run;
   } finally {
-    activeSyncPromise = null;
+    if (activeSyncPromise === run) {
+      activeSyncPromise = null;
+    }
   }
 }
 
 interface RemoteTombstones {
   deletedItems: Record<string, number>;
   deletedGames: string[];
+}
+
+function markItemTombstone(tombstones: RemoteTombstones, key: string, ts: number): void {
+  const existing = tombstones.deletedItems[key] || 0;
+  if (ts > existing) {
+    tombstones.deletedItems[key] = ts;
+  }
 }
 
 async function executeSync(interactive = false): Promise<{
@@ -1394,7 +1541,11 @@ async function executeSync(interactive = false): Promise<{
       if (tombTs > rItem.updatedAt) return false;
       const local = metaMap[k];
       if (!local) return true;
-      if (!local.pendingUpload && rItem.updatedAt > local.updatedAt) return true;
+      if (local.deleted) return false;
+      if (local.pendingUpload) {
+        return rItem.updatedAt > local.updatedAt;
+      }
+      if (rItem.updatedAt > local.updatedAt) return true;
       // If IndexedDB lost the item locally while localMeta survived, re-pull it from Drive
       if (localIdbKeySet && isItemKey(k)) {
         if (isRomKey(k)) {
@@ -1456,12 +1607,7 @@ async function executeSync(interactive = false): Promise<{
           candidates.add(ks);
         } else if (
           isRomSyncEnabled() &&
-          !ks.startsWith('boxart_index:') &&
-          !ks.startsWith('srm:') &&
-          !ks.startsWith('rtc:') &&
-          !ks.startsWith('autosave:') &&
-          !ks.startsWith('cover:') &&
-          !ks.startsWith('state:') &&
+          !ks.includes(':') &&
           ks !== 'library_games' &&
           ks !== 'retro_games' &&
           !DEMO_GAME_IDS.has(ks)
@@ -1485,6 +1631,7 @@ async function executeSync(interactive = false): Promise<{
           delete remoteItems[key];
         }
         delete metaMap[key];
+        touchedThisRun.add(key);
         continue;
       }
 
@@ -1537,13 +1684,32 @@ async function executeSync(interactive = false): Promise<{
       // ROM binaries only push/pull when the user opted in
       if (isRomKey(key) && !isRomSyncEnabled()) continue;
 
-      if (localVal == null) continue;
-
-      if (remote && remote.updatedAt > (localMeta?.updatedAt || 0) && !localMeta?.pendingUpload) {
+      // Explicit local deletion (never triggered by missing local IDB data alone)
+      if (localVal == null && localMeta?.deleted === true) {
+        if (remote && remote.updatedAt > localMeta.updatedAt) {
+          delete metaMap[key];
+          touchedThisRun.add(key);
+          continue;
+        }
+        markItemTombstone(remoteTombstones, key, localMeta.updatedAt);
+        tombstonesDirty = true;
+        let remoteDeleted = true;
+        if (remote) {
+          remoteDeleted = await deleteDriveFile(token, remote.id);
+          if (remoteDeleted) delete remoteItems[key];
+        }
+        metaMap[key] = { ...localMeta, pendingUpload: !remoteDeleted };
+        touchedThisRun.add(key);
         continue;
       }
 
+      if (localVal == null) continue;
+
       const remoteMissingOrEmpty = !remote || !remote.size || remote.size <= 0;
+      if (!remoteMissingOrEmpty && remote.updatedAt > (localMeta?.updatedAt || 0)) {
+        continue;
+      }
+
       const needsPush =
         Boolean(localMeta?.pendingUpload) ||
         remoteMissingOrEmpty ||
@@ -1587,6 +1753,7 @@ async function executeSync(interactive = false): Promise<{
           : await uploadDriveJson(token, keyToDriveFilename(key), prepared.jsonString!, remote?.id);
         metaMap[key] = {
           updatedAt: uploaded.updatedAt,
+          baseRemoteUpdatedAt: uploaded.updatedAt,
           pendingUpload: false,
           fileId: uploaded.id,
         };
@@ -1613,7 +1780,40 @@ async function executeSync(interactive = false): Promise<{
       } catch (e) {}
     }
 
-    saveLocalMetaMap(metaMap);
+    const latest = getLocalMetaMap();
+    const mergedMeta: Record<string, SyncMeta> = { ...latest };
+    for (const k of touchedThisRun) {
+      const localLatest = latest[k];
+      const runEntry = metaMap[k];
+      if (
+        localLatest &&
+        (localLatest.pendingUpload || localLatest.deleted) &&
+        localLatest.updatedAt > (runEntry?.updatedAt || 0)
+      ) {
+        continue;
+      }
+      if (runEntry) {
+        mergedMeta[k] = runEntry;
+      } else {
+        delete mergedMeta[k];
+      }
+    }
+    for (const k of Object.keys(metaMap)) {
+      if (touchedThisRun.has(k)) continue;
+      const localLatest = latest[k];
+      const runEntry = metaMap[k];
+      if (!localLatest) {
+        mergedMeta[k] = runEntry;
+      } else if (
+        (localLatest.pendingUpload || localLatest.deleted) &&
+        localLatest.updatedAt > runEntry.updatedAt
+      ) {
+        continue;
+      } else if (runEntry.updatedAt >= localLatest.updatedAt) {
+        mergedMeta[k] = runEntry;
+      }
+    }
+    saveLocalMetaMap(mergedMeta);
 
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     try {
@@ -1718,7 +1918,7 @@ function prepareDrivePayload(
   if (key === 'retro_games' || key === 'library_games') {
     const localGames = Array.isArray(localVal) ? localVal : [];
     const deletedSet = new Set(getDeletedGameIds());
-    const merged = mergeAndDeduplicateGames(localGames, remoteListForMerge || [], true).filter(
+    const merged = mergeAndDeduplicateGames(localGames, remoteListForMerge || [], false).filter(
       (g: any) => g && g.id && !deletedSet.has(g.id) && !DEMO_GAME_IDS.has(String(g.id))
     );
     const jsonString = JSON.stringify(merged);
@@ -1864,9 +2064,11 @@ async function pullItemsFromDrive(opts: {
           if (entry.size && localSize === entry.size) {
             metaMap[rKey] = {
               updatedAt: entry.updatedAt || Date.now(),
+              baseRemoteUpdatedAt: entry.updatedAt || Date.now(),
               pendingUpload: false,
               fileId: entry.id,
             };
+            touchedThisRun.add(rKey);
             skipped.push({
               key: rKey,
               size: localSize,
@@ -1878,6 +2080,7 @@ async function pullItemsFromDrive(opts: {
           // (NOT added to touchedThisRun, so the push phase picks it up now)
           metaMap[rKey] = {
             updatedAt: entry.updatedAt || Date.now(),
+            baseRemoteUpdatedAt: entry.updatedAt || Date.now(),
             pendingUpload: true,
             fileId: entry.id,
           };
@@ -1891,7 +2094,7 @@ async function pullItemsFromDrive(opts: {
       }
 
       const data = isRomKey(rKey)
-        ? await downloadDriveBinary(token, entry.id)
+        ? await downloadDriveBlob(token, entry.id)
         : await downloadDriveJson(token, entry.id);
       if (data == null) return;
 
@@ -1899,6 +2102,7 @@ async function pullItemsFromDrive(opts: {
 
       metaMap[rKey] = {
         updatedAt: entry.updatedAt || Date.now(),
+        baseRemoteUpdatedAt: entry.updatedAt || Date.now(),
         pendingUpload: false,
         fileId: entry.id,
       };
@@ -1940,7 +2144,9 @@ async function applyPulledItem(
   }
 
   if (isRomKey(rKey)) {
-    if (!data || !(data instanceof Uint8Array) || data.length === 0) {
+    const isValidBlob = typeof Blob !== 'undefined' && data instanceof Blob && data.size > 0;
+    const isValidBytes = data instanceof Uint8Array && data.length > 0;
+    if (!isValidBlob && !isValidBytes) {
       skipped.push({ key: rKey, size: 0, reason: 'corrupt or empty ROM on Drive' });
       return;
     }
@@ -1948,23 +2154,26 @@ async function applyPulledItem(
     const meta = findLocalGame(gameId);
     const fileName =
       (meta?.fileName && String(meta.fileName)) || `${gameId}.rom`;
-    const file = new File([data as unknown as BlobPart], fileName, {
-      type: 'application/octet-stream',
-    });
-    await idbPut(gameId, file).catch(() => {});
+    const file = new File(
+      [isValidBlob ? data : (data as unknown as BlobPart)],
+      fileName,
+      { type: 'application/octet-stream' }
+    );
+    await idbPut(gameId, file);
     updatedLocalKeys.push(rKey);
     return;
   }
 
   if (rKey === SETTINGS_SYNC_KEY) {
-    if (applySettingsSnapshot(data)) {
-      updatedLocalKeys.push(SETTINGS_SYNC_KEY);
-    } else {
+    const res = applySettingsSnapshotDetailed(data);
+    if (!res.valid) {
       skipped.push({
         key: rKey,
         size: 0,
         reason: 'settings snapshot malformed — left local values intact',
       });
+    } else if (res.changed) {
+      updatedLocalKeys.push(SETTINGS_SYNC_KEY);
     }
     return;
   }
@@ -1994,7 +2203,7 @@ async function applyPulledItem(
     await idbPut(
       'library_games',
       merged.filter((g: any) => g && g.real && !DEMO_GAME_IDS.has(String(g.id)))
-    ).catch(() => {});
+    );
     updatedLocalKeys.push('retro_games', 'library_games');
     return;
   }
@@ -2054,7 +2263,7 @@ async function applyPulledItem(
           ? data.dataUrl
           : null;
     if (dataUrl) {
-      await idbPut(rKey, dataUrl).catch(() => {});
+      await idbPut(rKey, dataUrl);
       updatedLocalKeys.push(rKey);
     }
     return;

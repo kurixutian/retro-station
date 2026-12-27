@@ -81,7 +81,7 @@ export async function readBlobFromNativeFolder(docUri: string, mimeType = 'appli
     while (true) {
       const res = await BackupFolder.readChunk({ sessionId, chunkSize: IO_CHUNK_BYTES });
       if (res.base64) {
-        parts.push(base64ToUint8Array(res.base64) as unknown as BlobPart);
+        parts.push(new Blob([base64ToUint8Array(res.base64) as unknown as BlobPart]));
       }
       if (res.eof) break;
     }

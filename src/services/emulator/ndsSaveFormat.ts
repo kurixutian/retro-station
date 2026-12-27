@@ -63,7 +63,7 @@ export function dsvToRawSrm(bytes: Uint8Array): Uint8Array {
     if (!isValidRawSize(bytes.length)) {
       throw new Error(`Unrecognized raw NDS save size: ${bytes.length} bytes`);
     }
-    return bytes;
+    return bytes.slice();
   }
 
   const footerStart = bytes.length - DSV_FOOTER_BYTES;
@@ -76,13 +76,21 @@ export function dsvToRawSrm(bytes: Uint8Array): Uint8Array {
   const view = new DataView(bytes.buffer, bytes.byteOffset + footerStart + FOOTER_TEXT_LEN, META_LEN);
   const size = view.getUint32(0, true);
   const padSize = view.getUint32(4, true);
+  const type = view.getUint32(8, true);
+  const memSize = view.getUint32(16, true);
   const version = view.getUint32(20, true);
 
   if (version !== 0) {
     throw new Error(`Unsupported DeSmuME .dsv footer version: ${version}`);
   }
-  if (padSize === 0 || padSize > footerStart || size > padSize) {
+  if (type < 1 || type > 3) {
+    throw new Error(`Invalid DeSmuME .dsv save type: ${type}`);
+  }
+  if (padSize === 0 || padSize !== footerStart || size > padSize) {
     throw new Error(`Invalid DeSmuME .dsv payload bounds: size=${size}, padSize=${padSize}, available=${footerStart}`);
+  }
+  if (memSize !== padSize) {
+    throw new Error(`Mismatched DeSmuME .dsv mem_size: memSize=${memSize}, padSize=${padSize}`);
   }
   if (!isValidRawSize(padSize)) {
     throw new Error(`Unrecognized DeSmuME .dsv payload size: ${padSize} bytes`);

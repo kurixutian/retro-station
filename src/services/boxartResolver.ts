@@ -15,6 +15,9 @@ const GH_API = 'https://api.github.com/repos/libretro-thumbnails';
 const RAW_HOST = 'https://raw.githubusercontent.com/libretro-thumbnails';
 const INDEX_TTL = 14 * 24 * 60 * 60 * 1000; // 14 days
 const FETCH_COOLDOWN = 60 * 1000; // wait before re-asking GitHub after a failure
+const FETCH_TIMEOUT_MS = 6000;
+const MAX_CONCURRENT_AUTOFETCH = 3;
+const MAX_RATE_LIMIT_BACKOFF_MS = 60 * 60 * 1000; // 1 hour cap
 
 interface BoxartIndex {
   fetchedAt: number;
@@ -28,12 +31,61 @@ interface MatchResult {
 }
 
 // In-memory caches (per page session)
-const indexCache = new Map<string, { titles: string[]; expiresAt: number }>();
+const indexCache = new Map<string, { titles: string[]; candidates: Candidate[]; expiresAt: number }>();
 const indexInFlight = new Map<string, Promise<BoxartIndex | null>>();
 const indexFailedAt = new Map<string, number>();
+const indexRetryAfter = new Map<string, number>();
 const resolveInFlight = new Map<string, Promise<string | null>>();
 /** Session-level memo for games whose match was verified (index known, no row fits) */
 const verifiedMisses = new Set<string>();
+let launchBoxProxyUnavailable = false;
+let activeAutofetchCount = 0;
+const autofetchQueue: Array<() => void> = [];
+
+function isDevBuild(): boolean {
+  try {
+    return Boolean((import.meta as any)?.env?.DEV);
+  } catch {
+    return false;
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = FETCH_TIMEOUT_MS
+): Promise<Response> {
+  if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
+    return fetch(url, { ...init, signal: init.signal ?? (AbortSignal as any).timeout(timeoutMs) });
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: init.signal ?? controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function runWithAutofetchLimit<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const execute = () => {
+      activeAutofetchCount++;
+      fn()
+        .then(resolve, reject)
+        .finally(() => {
+          activeAutofetchCount--;
+          const next = autofetchQueue.shift();
+          if (next) next();
+        });
+    };
+    if (activeAutofetchCount < MAX_CONCURRENT_AUTOFETCH) {
+      execute();
+    } else {
+      autofetchQueue.push(execute);
+    }
+  });
+}
 
 // ------------------------------------------------------------------ matching
 
@@ -47,7 +99,7 @@ export function normalizeForMatch(str: string): string {
       .replace(/[\u0300-\u036f]/g, '') // strip diacritics
       .replace(/[\u2018\u2019]/g, "'") // curly apostrophes
       .replace(/[''`´]/g, '')          // drop apostrophes: Link's -> links
-      .replace(/&/g, ' and ')
+      .replace(/&/g, ' ')
       .trim()
   );
 }
@@ -122,7 +174,7 @@ export function computeBoxartSimilarity(queryTitle: string, candidateTitle: stri
 }
 
 const SYSTEM_TAG_PATTERNS: Record<string, RegExp> = {
-  GB: /\b(game\s*boy|gb)\b/i,
+  GB: /\b(game\s*boy(?!\s+(?:color|advance))|gb)\b/i,
   GBC: /\b(game\s*boy\s*color|gbc)\b/i,
   GBA: /\b(game\s*boy\s*advance|gba)\b/i,
   SNES: /\b(super\s*nintendo|snes|sfc)\b/i,
@@ -166,7 +218,7 @@ const SPECIAL_TOKENS =
   / (sample|beta|proto|debug|kiosk|promo|unl|bios|aftermarket|homebrew|hack|redux|romhack|fan|reborn|rebalanced) /;
 
 const PATCH_MOD_TOKENS =
-  /^(patched|patch|mod|modded|hack|romhack|redux|kaizo|randomizer|randomized|rando|nuzlocke|translated|translation|english|eng|uncensored|restored|rebalanced|reborn|remix|beta|alpha|proto|demo|ips|bps|ups|v\d+|\d+)$/;
+  /^(patched|patch|mod|modded|hack|romhack|redux|kaizo|randomizer|randomized|rando|nuzlocke|translated|translation|english|eng|uncensored|restored|rebalanced|reborn|remix|beta|alpha|proto|demo|ips|bps|ups|v\d+)$/;
 
 interface Candidate {
   title: string;
@@ -214,14 +266,18 @@ function betterCandidate(a: Candidate, b: Candidate, fuzzy = false): Candidate {
  * Match a ROM file name (or clean title) against a list of real Libretro
  * thumbnail titles from the listing. Returns the best title, or null.
  */
-export function matchBoxartTitle(romName: string, titles: string[]): MatchResult | null {
+export function matchBoxartTitle(
+  romName: string,
+  titles: string[],
+  precomputedCandidates?: Candidate[]
+): MatchResult | null {
   if (!romName || !titles?.length) return null;
   const romCore = getCoreKey(romName);
   if (!romCore) return null;
   const romFull = getFullKey(romName);
   const romTokens = romCore.split(' ').filter(Boolean);
 
-  const candidates = buildCandidates(titles);
+  const candidates = precomputedCandidates ?? buildCandidates(titles);
   let bestAll: Candidate | null = null;
   let bestCore: Candidate | null = null;
   let bestFuzzy: Candidate | null = null;
@@ -263,7 +319,7 @@ export function matchBoxartTitle(romName: string, titles: string[]): MatchResult
         bestBaseCore = bestBaseCore ? betterCandidate(c, bestBaseCore) : c;
         continue;
       }
-      if (baseTokens.every((t) => c.coreTokens.has(t))) {
+      if (baseTokens.every((t) => c.coreTokens.has(t)) && c.coreTokens.size - baseTokens.length <= 3) {
         const withExtra = { ...c, extra: c.coreTokens.size - baseTokens.length };
         bestBaseFuzzy = bestBaseFuzzy ? betterCandidate(withExtra, bestBaseFuzzy, true) : withExtra;
       }
@@ -277,21 +333,39 @@ export function matchBoxartTitle(romName: string, titles: string[]): MatchResult
 
 // ------------------------------------------------------------------- fetching
 
+function recordRateLimitBackoff(repo: string, res: Response): void {
+  if (res.status !== 403 && res.status !== 429) return;
+  const resetHeader = res.headers?.get?.('X-RateLimit-Reset');
+  const resetSec = resetHeader ? Number(resetHeader) : NaN;
+  const now = Date.now();
+  if (Number.isFinite(resetSec) && resetSec > 0) {
+    const target = Math.min(now + MAX_RATE_LIMIT_BACKOFF_MS, Math.max(now + FETCH_COOLDOWN, resetSec * 1000));
+    indexRetryAfter.set(repo, target);
+  } else {
+    indexRetryAfter.set(repo, now + FETCH_COOLDOWN);
+  }
+}
+
 async function fetchIndexFromGitHub(repo: string): Promise<BoxartIndex | null> {
   const headers = { Accept: 'application/vnd.github+json' };
   // The repo has ~1500 box arts per system, so the contents API (capped at
   // 1000 entries) is not enough — resolve Named_Boxarts through the git trees API.
-  const rootRes = await fetch(`${GH_API}/${repo}/git/trees/master`, { headers });
-  if (!rootRes.ok) return null;
+  const rootRes = await fetchWithTimeout(`${GH_API}/${repo}/git/trees/master`, { headers });
+  if (!rootRes.ok) {
+    recordRateLimitBackoff(repo, rootRes);
+    return null;
+  }
   const root = await rootRes.json();
   const subTree = (root.tree || []).find(
     (t: any) => t.path === 'Named_Boxarts' && t.type === 'tree'
   );
   if (!subTree?.sha) return null;
-  const boxRes = await fetch(`${GH_API}/${repo}/git/trees/${subTree.sha}`, { headers });
-  if (!boxRes.ok) return null;
+  const boxRes = await fetchWithTimeout(`${GH_API}/${repo}/git/trees/${subTree.sha}`, { headers });
+  if (!boxRes.ok) {
+    recordRateLimitBackoff(repo, boxRes);
+    return null;
+  }
   const box = await boxRes.json();
-  if (box.truncated) return null;
   const titles = (box.tree || [])
     .filter((t: any) => t.type === 'blob' && typeof t.path === 'string' && t.path.endsWith('.png'))
     .map((t: any) => t.path.replace(/\.png$/i, ''));
@@ -306,12 +380,15 @@ async function fetchIndexFromGitHub(repo: string): Promise<BoxartIndex | null> {
  */
 export async function fetchBoxartIndex(repo: string): Promise<BoxartIndex | null> {
   if (!repo) return null;
+  const now = Date.now();
   const memo = indexCache.get(repo);
-  if (memo && memo.expiresAt > Date.now()) {
+  if (memo && memo.expiresAt > now) {
     return { fetchedAt: memo.expiresAt - INDEX_TTL, titles: memo.titles };
   }
+  const retryAfter = indexRetryAfter.get(repo);
+  if (retryAfter && now < retryAfter) return null;
   const failedAt = indexFailedAt.get(repo);
-  if (failedAt && Date.now() - failedAt < FETCH_COOLDOWN) return null;
+  if (failedAt && now - failedAt < FETCH_COOLDOWN) return null;
 
   const inflight = indexInFlight.get(repo);
   if (inflight) return inflight;
@@ -327,7 +404,11 @@ export async function fetchBoxartIndex(repo: string): Promise<BoxartIndex | null
         cached.titles.length &&
         Date.now() - cached.fetchedAt < INDEX_TTL
       ) {
-        indexCache.set(repo, { titles: cached.titles, expiresAt: cached.fetchedAt + INDEX_TTL });
+        indexCache.set(repo, {
+          titles: cached.titles,
+          candidates: buildCandidates(cached.titles),
+          expiresAt: cached.fetchedAt + INDEX_TTL,
+        });
         return { fetchedAt: cached.fetchedAt, titles: cached.titles } as BoxartIndex;
       }
     } catch {
@@ -336,7 +417,11 @@ export async function fetchBoxartIndex(repo: string): Promise<BoxartIndex | null
     try {
       const fresh = await fetchIndexFromGitHub(repo);
       if (fresh) {
-        indexCache.set(repo, { titles: fresh.titles, expiresAt: fresh.fetchedAt + INDEX_TTL });
+        indexCache.set(repo, {
+          titles: fresh.titles,
+          candidates: buildCandidates(fresh.titles),
+          expiresAt: fresh.fetchedAt + INDEX_TTL,
+        });
         try {
           await idbPut(`boxart_index:${repo}`, fresh);
         } catch {
@@ -382,22 +467,30 @@ export async function resolveBoxartUrl(game: any, force = false): Promise<string
         verifiedMisses.add(missKey);
         return null;
       }
-      const index = await fetchBoxartIndex(libSystem.replace(/ /g, '_'));
+      const repo = libSystem.replace(/ /g, '_');
+      const index = await fetchBoxartIndex(repo);
       if (!index) return null; // fetch failed, do not memo — may retry later
+      const cachedCandidates = indexCache.get(repo)?.candidates;
 
       const customName = game.customTitle?.trim() || '';
-      const fromCustom = customName ? matchBoxartTitle(customName, index.titles) : null;
+      const fromCustom = customName
+        ? matchBoxartTitle(customName, index.titles, cachedCandidates)
+        : null;
       if (fromCustom && fromCustom.level <= 1) {
         return buildUrl(libSystem, fromCustom.title);
       }
 
       const romName = (game.fileName || game.title || '').trim();
-      const fromFile = romName ? matchBoxartTitle(romName, index.titles) : null;
+      const fromFile = romName
+        ? matchBoxartTitle(romName, index.titles, cachedCandidates)
+        : null;
       if (fromFile && fromFile.level <= 1) {
         return buildUrl(libSystem, fromFile.title);
       }
       // The clean title can match exactly where the raw filename can't
-      const fromTitle = game.title?.trim() ? matchBoxartTitle(game.title.trim(), index.titles) : null;
+      const fromTitle = game.title?.trim()
+        ? matchBoxartTitle(game.title.trim(), index.titles, cachedCandidates)
+        : null;
       const candidates = [fromCustom, fromFile, fromTitle].filter(Boolean) as MatchResult[];
       const best = candidates.sort((a, b) => a.level - b.level)[0] || null;
       if (best) {
@@ -466,35 +559,56 @@ async function fetchLaunchBoxHtml(titleQuery: string): Promise<string | null> {
     const res = await CapacitorHttp.get({
       url: `https://gamesdb.launchbox-app.com${path}`,
       headers: { Accept: 'text/html' },
+      connectTimeout: FETCH_TIMEOUT_MS,
+      readTimeout: FETCH_TIMEOUT_MS,
     });
+    if (res.status < 200 || res.status >= 300) return null;
     return typeof res.data === 'string' ? res.data : null;
   }
   // In Vite dev, /api/launchbox is proxied to https://gamesdb.launchbox-app.com
-  const res = await fetch(`/api/launchbox${path}`);
-  if (!res.ok) return null;
+  if (!isDevBuild() || launchBoxProxyUnavailable) return null;
+  const res = await fetchWithTimeout(`/api/launchbox${path}`);
+  if (!res.ok) {
+    if (res.status === 404) launchBoxProxyUnavailable = true;
+    return null;
+  }
   const text = await res.text();
   // Guard against SPA index.html fallback when running outside Vite dev proxy
-  if (!text.includes('images.launchbox-app.com') && text.includes('<!doctype html>')) {
+  if (!text.includes('images.launchbox-app.com') && /<!doctype html>/i.test(text)) {
+    launchBoxProxyUnavailable = true;
     return null;
   }
   return text;
 }
 
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#([0-9]+);/g, (_, d) => String.fromCharCode(parseInt(d, 10)))
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+}
+
 function parseLaunchBoxCandidates(html: string): BoxartSearchCandidate[] {
   const out: BoxartSearchCandidate[] = [];
   const seen = new Set<string>();
-  // Match <img ... src="https://images.launchbox-app.com/..." alt="..." />
-  const imgRe = /<img[^>]+src="(https:\/\/images\.launchbox-app\.com\/[^"]+)"[^>]*alt="([^"]*)"/gi;
-  let m: RegExpExecArray | null;
-  while ((m = imgRe.exec(html)) !== null) {
-    const url = m[1];
-    const alt = m[2]
-      .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
-      .replace(/&amp;/g, '&')
-      .replace(/&quot;/g, '"')
-      .trim();
+  // Match <img ...> tags allowing src/alt attributes in any order
+  const tagRe = /<img\b[^>]*>/gi;
+  const srcRe = /\bsrc=["'](https:\/\/images\.launchbox-app\.com\/[^"']+)["']/i;
+  const altRe = /\balt=["']([^"']*)["']/i;
+  let tagMatch: RegExpExecArray | null;
+  while ((tagMatch = tagRe.exec(html)) !== null) {
+    const tag = tagMatch[0];
+    const srcMatch = srcRe.exec(tag);
+    if (!srcMatch) continue;
+    const url = srcMatch[1];
     if (!url || seen.has(url)) continue;
     seen.add(url);
+    const altMatch = altRe.exec(tag);
+    const alt = altMatch ? decodeHtmlEntities(altMatch[1]).trim() : '';
     out.push({
       url,
       label: alt || 'LaunchBox Box Art',
@@ -610,7 +724,7 @@ export async function searchOnlineBoxartCandidates(
   const commonsPromise = (async () => {
     try {
       const q = encodeURIComponent(cleanQuery);
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${q}&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=400&format=json&origin=*`
       );
       if (!res.ok) return;
@@ -640,7 +754,7 @@ export async function searchOnlineBoxartCandidates(
   const wikiPromise = (async () => {
     try {
       const q = encodeURIComponent(cleanQuery);
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${q}&gsrlimit=5&prop=pageimages&pithumbsize=400&format=json&origin=*`
       );
       if (!res.ok) return;
@@ -666,7 +780,7 @@ export async function searchOnlineBoxartCandidates(
   const archivePromise = (async () => {
     try {
       const q = encodeURIComponent(titleQuery);
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `https://archive.org/advancedsearch.php?q=${q}&fl[]=identifier,title,mediatype&rows=6&output=json`
       );
       if (!res.ok) return;
@@ -720,7 +834,7 @@ async function verifyImageUrlLoads(url: string): Promise<boolean> {
     });
   }
   try {
-    const res = await fetch(url, { method: 'HEAD' });
+    const res = await fetchWithTimeout(url, { method: 'HEAD' });
     return res.ok;
   } catch {
     return false;
@@ -732,39 +846,42 @@ async function verifyImageUrlLoads(url: string): Promise<boolean> {
  * GameCoverImage can render it immediately without waiting for URL guesses.
  */
 export async function autoFetchAndCacheBoxart(game: any, force = false): Promise<string | null> {
-  let url = await resolveBoxartUrl(game, force);
-  if (!url) {
-    const rawQuery = game?.customTitle || game?.title || game?.fileName || '';
-    const query = normalizeBoxartSearchTitle(rawQuery);
-    if (query) {
-      const candidates = await searchOnlineBoxartCandidates(query, game);
-      const scored = candidates
-        .filter((c) => matchesSystemPlatform(c.label, game?.shortSystem))
-        .map((c) => ({ c, score: computeBoxartSimilarity(query, c.label) }))
-        .filter((x) => x.score >= 0.6)
-        .sort((a, b) => {
-          if (Math.abs(b.score - a.score) > 0.05) return b.score - a.score;
-          return (a.c.source === 'LaunchBox' ? 0 : 1) - (b.c.source === 'LaunchBox' ? 0 : 1);
-        });
-      for (const item of scored) {
-        if (await verifyImageUrlLoads(item.c.url)) {
-          url = item.c.url;
-          break;
+  return runWithAutofetchLimit(async () => {
+    let url = await resolveBoxartUrl(game, force);
+    if (url && !(await verifyImageUrlLoads(url))) {
+      url = null;
+    }
+    if (!url) {
+      const rawQuery = game?.customTitle || game?.title || game?.fileName || '';
+      const query = normalizeBoxartSearchTitle(rawQuery);
+      if (query) {
+        const candidates = await searchOnlineBoxartCandidates(query, game);
+        const scored = candidates
+          .filter((c) => matchesSystemPlatform(c.label, game?.shortSystem))
+          .map((c) => ({ c, score: computeBoxartSimilarity(query, c.label) }))
+          .filter((x) => x.score >= 0.6)
+          .sort((a, b) => {
+            if (Math.abs(b.score - a.score) > 0.05) return b.score - a.score;
+            return (a.c.source === 'LaunchBox' ? 0 : 1) - (b.c.source === 'LaunchBox' ? 0 : 1);
+          });
+        for (const item of scored) {
+          if (await verifyImageUrlLoads(item.c.url)) {
+            url = item.c.url;
+            break;
+          }
         }
       }
     }
-  } else if (!(await verifyImageUrlLoads(url))) {
-    url = null;
-  }
-  if (url && game?.id) {
-    try {
-      await idbPut(`cover:${game.id}`, url);
-      markLocalSaveModified(`cover:${game.id}`);
-    } catch {
-      /* cache write failures are non-fatal */
+    if (url && game?.id) {
+      try {
+        await idbPut(`cover:${game.id}`, url);
+        markLocalSaveModified(`cover:${game.id}`);
+      } catch {
+        /* cache write failures are non-fatal */
+      }
     }
-  }
-  return url;
+    return url;
+  });
 }
 
 /** Test hook: clear module-level memo state */
@@ -772,6 +889,8 @@ export function resetResolverState() {
   indexCache.clear();
   indexInFlight.clear();
   indexFailedAt.clear();
+  indexRetryAfter.clear();
   resolveInFlight.clear();
   verifiedMisses.clear();
+  launchBoxProxyUnavailable = false;
 }

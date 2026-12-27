@@ -1,8 +1,9 @@
 import type { RomIdentity, RomPlatform } from './romIdentity.ts';
 import { computeSha256Hex, identifyRomBytes } from './romIdentity.ts';
-import { applyRomPatch, MAX_PATCHED_ROM_BYTES } from './bpsPatcher.ts';
+import { applyRomPatch } from './bpsPatcher.ts';
+import { computeCrc32, formatCrc32Hex, MAX_PATCHED_ROM_BYTES } from './patchCommon.ts';
 
-export type SupportedPatchFormat = 'bps' | 'ups';
+export type SupportedPatchFormat = 'bps' | 'ups' | 'xdelta';
 
 export interface PatchManifestEntry {
   id: string;
@@ -84,6 +85,7 @@ export function validatePatchPlan(
   }
 
   const byId = new Map<string, PatchManifestEntry>();
+  const normalizedEntries: PatchManifestEntry[] = [];
   for (const entry of entries) {
     if (!entry || typeof entry !== 'object') {
       return { ok: false, error: 'Malformed patch manifest entry.', orderedEntries: [] };
@@ -95,7 +97,7 @@ export function validatePatchPlan(
     if (byId.has(id)) {
       return { ok: false, error: `Duplicate patch id "${id}" in plan.`, orderedEntries: [] };
     }
-    if (entry.format !== 'bps' && entry.format !== 'ups') {
+    if (entry.format !== 'bps' && entry.format !== 'ups' && entry.format !== 'xdelta') {
       return { ok: false, error: `Unsupported patch format "${String(entry.format)}" on "${id}".`, orderedEntries: [] };
     }
     if (entry.platform !== sourceIdentity.platform) {
@@ -127,11 +129,32 @@ export function validatePatchPlan(
         orderedEntries: [],
       };
     }
-    byId.set(id, entry);
+    const normalized: PatchManifestEntry = {
+      ...entry,
+      id,
+      ...(entry.dependsOn
+        ? {
+            dependsOn: entry.dependsOn
+              .filter((d): d is string => typeof d === 'string')
+              .map((d) => d.trim())
+              .filter(Boolean),
+          }
+        : {}),
+      ...(entry.conflictsWith
+        ? {
+            conflictsWith: entry.conflictsWith
+              .filter((c): c is string => typeof c === 'string')
+              .map((c) => c.trim())
+              .filter(Boolean),
+          }
+        : {}),
+    };
+    byId.set(id, normalized);
+    normalizedEntries.push(normalized);
   }
 
   // Check conflicts & dependencies
-  for (const entry of entries) {
+  for (const entry of normalizedEntries) {
     for (const conflictId of entry.conflictsWith || []) {
       if (byId.has(conflictId)) {
         return {
@@ -155,7 +178,7 @@ export function validatePatchPlan(
   // Topological sort with cycle detection + deterministic order tie-break
   const visited = new Map<string, 'visiting' | 'done'>();
   const ordered: PatchManifestEntry[] = [];
-  const sortedCandidates = [...entries].sort(
+  const sortedCandidates = [...normalizedEntries].sort(
     (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id)
   );
 
@@ -253,7 +276,7 @@ export function buildDerivedEnhancedRom(
     };
   }
 
-  const stepById = new Map(steps.map((s) => [s.manifest.id, s]));
+  const stepById = new Map(steps.map((s) => [s.manifest.id.trim(), s]));
   // Work on an isolated buffer; sourceBytes is never mutated
   let currentBytes = sourceBytes;
   let currentSha = sourceIdentity.sha256;
@@ -287,19 +310,19 @@ export function buildDerivedEnhancedRom(
       appliedIds.push(manifest.id);
     }
 
-    const finalIdentity = identifyRomBytes(currentBytes, sourcePlatform);
+    const finalCrc32 = formatCrc32Hex(computeCrc32(currentBytes));
     return {
       ok: true,
       patchedBytes: currentBytes,
-      outputSha256: finalIdentity.sha256,
-      outputCrc32: finalIdentity.crc32,
+      outputSha256: currentSha,
+      outputCrc32: finalCrc32,
       log: {
         timestamp,
         sourceSha256: sourceIdentity.sha256,
         sourceCrc32: sourceIdentity.crc32,
         appliedPatchIds: appliedIds,
-        outputSha256: finalIdentity.sha256,
-        outputCrc32: finalIdentity.crc32,
+        outputSha256: currentSha,
+        outputCrc32: finalCrc32,
         outputSize: currentBytes.byteLength,
         ok: true,
         error: null,
@@ -338,6 +361,8 @@ export async function backupGameSavesBeforeEnhancement(
   store: StorageBackend,
   gameId: string
 ): Promise<boolean> {
+  const existingBackup = await store.get(saveBackupKey(gameId)).catch(() => null);
+  if (existingBackup) return true;
   const [srm, rtc] = await Promise.all([
     store.get(`srm:${gameId}`).catch(() => null),
     store.get(`rtc:${gameId}`).catch(() => null),
@@ -370,6 +395,7 @@ export async function commitDerivedRomAtomically(
     return { ok: false, hadPrevious: false, error: 'Missing expected SHA-256 for atomic commit.' };
   }
 
+  let hadPrevious = false;
   try {
     // 1. Write to temporary staging key first
     await store.put(tempKey, derivedPayload);
@@ -389,7 +415,6 @@ export async function commitDerivedRomAtomically(
 
     // 3. Preserve existing verified derived build for 1-tap rollback
     const existing = await store.get(targetKey).catch(() => null);
-    let hadPrevious = false;
     if (existing) {
       await store.put(prevKey, existing);
       hadPrevious = true;
@@ -400,8 +425,9 @@ export async function commitDerivedRomAtomically(
     await store.del(tempKey).catch(() => {});
     return { ok: true, hadPrevious, error: null };
   } catch (err: any) {
+    // Clean up temporary staging key only; keep enhanced_prev safe if promotion failed
     await store.del(tempKey).catch(() => {});
-    return { ok: false, hadPrevious: false, error: err?.message || 'Atomic commit failed.' };
+    return { ok: false, hadPrevious, error: err?.message || 'Atomic commit failed.' };
   }
 }
 

@@ -76,6 +76,7 @@ import {
   pauseWasmMelonNds,
   resumeWasmMelonNds,
   setWasmMelonNdsLayout,
+  setWasmMelonNdsMuted,
   sendWasmMelonNdsTouch,
   sendWasmMelonNdsBottomTouch,
 } from '../../services/emulator/wasmMelonNds';
@@ -96,7 +97,7 @@ interface InGameViewProps {
   setIsPaused: React.Dispatch<React.SetStateAction<boolean>>;
   isRewinding: boolean;
   setIsRewinding: (r: boolean) => void;
-  /** 0 = off; 2 / 3 / 4 / 8 = fast-forward multiplier */
+  /** 0 = off; 2 / 4 / 8 / 16 = fast-forward multiplier */
   isFastForward: boolean;
   ffSpeed: number;
   setFfSpeed: React.Dispatch<React.SetStateAction<number>>;
@@ -104,17 +105,17 @@ interface InGameViewProps {
   toggleAudio: () => void;
   inGameMenuOpen: boolean;
   setInGameMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  topBarVisible: boolean;
-  revealTopBar: (duration?: number) => void;
   flushLiveProgress: () => void;
   setCurrentView: (v: string) => void;
   onReturnHome?: () => void;
+  onMarkUserInteracted?: () => void;
+  onReboot?: () => void;
   setInGameSaveModalMode: (mode: 'save' | 'load' | null) => void;
   setGlobalSettingsOpen: (o: boolean) => void;
   exportBatterySave: (game: any, format: 'sav' | 'srm') => void;
   showToast: (msg: string) => void;
-  emuFrameRef: React.RefObject<HTMLIFrameElement | null>;
-  deckRef: React.RefObject<HTMLDivElement | null>;
+  emuFrameRef: React.RefObject<HTMLIFrameElement>;
+  deckRef: React.RefObject<HTMLDivElement>;
   slotPortrait: LayoutSlot;
   setSlotPortrait: (slot: LayoutSlot) => void;
   slotLandscape: LayoutSlot;
@@ -132,7 +133,6 @@ interface InGameViewProps {
   bindPadButton: (name: string) => Record<string, any>;
   setButtonDown?: (name: string) => void;
   setButtonUp?: (name: string) => void;
-  topBarTimer: React.MutableRefObject<any>;
   fps?: number;
   launchGame?: (game: Game) => void;
   systemKey?: string;
@@ -140,9 +140,7 @@ interface InGameViewProps {
   toggleShader?: (key: string) => void;
   updateShaderPatch?: (patch: Record<string, any>, toastMsg?: string, targetGameId?: string | null) => void;
   profileRev?: number;
-  setColorProfile?: (profile: string) => void;
   savesByGameId?: Record<string, SaveSlot[]>;
-  onToggleLightDark?: () => void;
 }
 
 export const InGameView: React.FC<InGameViewProps> = ({
@@ -164,11 +162,11 @@ export const InGameView: React.FC<InGameViewProps> = ({
   toggleAudio,
   inGameMenuOpen,
   setInGameMenuOpen,
-  topBarVisible,
-  revealTopBar,
   flushLiveProgress,
   setCurrentView,
   onReturnHome,
+  onMarkUserInteracted,
+  onReboot,
   setInGameSaveModalMode,
   setGlobalSettingsOpen,
   exportBatterySave,
@@ -192,7 +190,6 @@ export const InGameView: React.FC<InGameViewProps> = ({
   bindPadButton,
   setButtonDown,
   setButtonUp,
-  topBarTimer,
   fps,
   launchGame,
   systemKey,
@@ -200,13 +197,10 @@ export const InGameView: React.FC<InGameViewProps> = ({
   toggleShader,
   updateShaderPatch,
   profileRev = 0,
-  setColorProfile,
   savesByGameId,
-  onToggleLightDark,
 }) => {
   const landscapeDeckRef = React.useRef<HTMLDivElement | null>(null);
 
-  const touchStartYRef = React.useRef<number | null>(null);
   const padSnapshotRef = React.useRef<{ portrait: PadLayout; landscape: PadLayout } | null>(null);
   const prevCustomizingRef = React.useRef(false);
 
@@ -229,7 +223,9 @@ export const InGameView: React.FC<InGameViewProps> = ({
   const wasmCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const [nativeReady, setNativeReady] = React.useState(false);
   const [wasmReady, setWasmReady] = React.useState(false);
-  const ndsTouchActiveRef = React.useRef(false);
+  const ndsTouchActiveRef = React.useRef<number | null>(null);
+  const isMutedRef = React.useRef(isMuted);
+  isMutedRef.current = isMuted;
 
   React.useEffect(() => {
     if (!useNativeNds) return;
@@ -264,22 +260,33 @@ export const InGameView: React.FC<InGameViewProps> = ({
     setNativeReady(false);
     (async () => {
       try {
-        const romPath = await ensureNativeNdsRomCached(activeGame.id, romUrl);
+        const cacheKey = activeGame.launchMode === 'enhanced'
+          ? (activeGame.enhancedSha256 || activeGame.sha256 || activeGame.crc32)
+          : (activeGame.sha256 || activeGame.crc32);
+        const romPath = await ensureNativeNdsRomCached(activeGame.id, romUrl, cacheKey);
         if (cancelled) return;
         const rect = getNdsViewportRect() || { x: 0, y: 0, width: 256, height: 384 };
         await startNativeNds({
+          gameId: activeGame.id,
           romPath,
           sramBase64: initialNativeSramBase64,
+          muted: isMutedRef.current,
           screenLayout: isLandscapeRef.current
             ? (ndsLandscapeSwappedRef.current ? 'hybrid-bottom' : 'hybrid-top')
             : 'top-bottom',
           ...rect,
         });
-        if (cancelled) return;
+        if (cancelled) {
+          stopNativeNds().catch(() => {});
+          return;
+        }
         if (initialNativeState && initialNativeState.length > 0) {
           await loadNativeNdsState(initialNativeState).catch(() => false);
         }
-        if (cancelled) return;
+        if (cancelled) {
+          stopNativeNds().catch(() => {});
+          return;
+        }
         setNativeReady(true);
         setEmuReady(true);
         const syncedRect = getNdsViewportRect();
@@ -318,10 +325,16 @@ export const InGameView: React.FC<InGameViewProps> = ({
           romName: `${activeGame.title || activeGame.id}.nds`,
           initialSram: initialWasmNdsSram,
           initialState: initialNativeState,
-          muted: isMuted,
-          layout: isLandscapeRef.current ? 'hybrid' : 'portrait',
+          muted: isMutedRef.current,
+          layout: isLandscapeRef.current
+            ? (ndsLandscapeSwappedRef.current ? 'hybrid-swapped' : 'hybrid')
+            : 'portrait',
         });
-        if (cancelled) return;
+        if (cancelled) {
+          stopWasmMelonNds();
+          return;
+        }
+        setWasmMelonNdsMuted(isMutedRef.current);
         setWasmReady(true);
         setEmuReady(true);
       } catch (err) {
@@ -374,6 +387,8 @@ export const InGameView: React.FC<InGameViewProps> = ({
     startY: number;
     origX: number;
     origY: number;
+    lastX: number;
+    lastY: number;
     moved: boolean;
   } | null>(null);
 
@@ -383,13 +398,14 @@ export const InGameView: React.FC<InGameViewProps> = ({
 
   React.useEffect(() => {
     const onMsg = (e: MessageEvent) => {
+      if (e.source !== emuFrameRef.current?.contentWindow) return;
       if (e.data?.type === 'ejs-ready') {
         setEmuReady(true);
       }
     };
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
-  }, []);
+  }, [emuFrameRef]);
 
   const tier1Config = React.useMemo(
     () => resolveTier1Config(shaders, activeGame?.id),
@@ -527,8 +543,11 @@ export const InGameView: React.FC<InGameViewProps> = ({
     if (!activeGame.real || !romUrl) return;
     try {
       const win = emuFrameRef.current?.contentWindow as any;
-      win?.setDepthPack?.(activeDepthPack);
-      win?.postMessage?.({ type: 'ejs-set-depth-pack', pack: activeDepthPack }, '*');
+      if (typeof win?.setDepthPack === 'function') {
+        win.setDepthPack(activeDepthPack);
+      } else {
+        win?.postMessage?.({ type: 'ejs-set-depth-pack', pack: activeDepthPack }, '*');
+      }
     } catch {}
   }, [activeGame.real, romUrl, emuReady, activeDepthPack, emuFrameRef]);
 
@@ -536,8 +555,11 @@ export const InGameView: React.FC<InGameViewProps> = ({
     if (!activeGame.real || !romUrl) return;
     try {
       const win = emuFrameRef.current?.contentWindow as any;
-      win?.setHd2dPack?.(activeHd2dPack);
-      win?.postMessage?.({ type: 'ejs-set-hd2d-pack', pack: activeHd2dPack }, '*');
+      if (typeof win?.setHd2dPack === 'function') {
+        win.setHd2dPack(activeHd2dPack);
+      } else {
+        win?.postMessage?.({ type: 'ejs-set-hd2d-pack', pack: activeHd2dPack }, '*');
+      }
     } catch {}
   }, [activeGame.real, romUrl, emuReady, activeHd2dPack, emuFrameRef]);
 
@@ -549,14 +571,20 @@ export const InGameView: React.FC<InGameViewProps> = ({
         ...tier1Config,
         ...tier2Config,
         ...tier3Config,
+        tier2FogColor: tier2Config.fogColor,
+        tier3FogColor: tier3Config.fogColor,
         rendererQuality: latestRendererQualityRef.current,
       };
       const active = tier1Config.mode !== 'original';
-      win?.setRendererConfig?.(combined);
-      win?.postMessage?.({ type: 'ejs-set-renderer-config', config: combined }, '*');
-      if (!win?.setRendererConfig) {
-        win?.setHdr3dShader?.(active);
-        win?.postMessage?.({ type: 'ejs-set-hdr3d', active }, '*');
+      if (typeof win?.setRendererConfig === 'function') {
+        win.setRendererConfig(combined);
+      } else {
+        win?.postMessage?.({ type: 'ejs-set-renderer-config', config: combined }, '*');
+        if (typeof win?.setHdr3dShader === 'function') {
+          win.setHdr3dShader(active);
+        } else {
+          win?.postMessage?.({ type: 'ejs-set-hdr3d', active }, '*');
+        }
       }
     } catch {}
   }, [activeGame.real, romUrl, emuReady, tier1Config, tier2Config, tier3Config, shaders.hdr3d, shaders.rendererQuality, emuFrameRef]);
@@ -572,8 +600,11 @@ export const InGameView: React.FC<InGameViewProps> = ({
     const ny = (h.up ? 1 : 0) - (h.down ? 1 : 0);
     try {
       const win = emuFrameRef.current?.contentWindow as any;
-      win?.setParallaxInput?.(nx, ny);
-      win?.postMessage?.({ type: 'ejs-set-parallax', x: nx, y: ny }, '*');
+      if (typeof win?.setParallaxInput === 'function') {
+        win.setParallaxInput(nx, ny);
+      } else {
+        win?.postMessage?.({ type: 'ejs-set-parallax', x: nx, y: ny }, '*');
+      }
     } catch {}
   }, [
     tier1Config.mode,
@@ -629,11 +660,26 @@ export const InGameView: React.FC<InGameViewProps> = ({
     return () => clearTimeout(timer);
   }, [activeGame?.id]);
 
+  const exitingRef = React.useRef(false);
+  const exitTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const triggerExitWithCeremony = React.useCallback(() => {
+    if (exitingRef.current) return;
+    exitingRef.current = true;
     setInGameMenuOpen(false);
     setIsPoweringOff(true);
     showToast('Progress auto-saved • Safe to resume anytime');
-    setTimeout(() => {
+    exitTimerRef.current = window.setTimeout(() => {
+      exitTimerRef.current = null;
       if (onReturnHome) {
         onReturnHome();
       } else {
@@ -662,8 +708,8 @@ export const InGameView: React.FC<InGameViewProps> = ({
   const isNdsHybridSwapped = isNdsHybridLandscape && ndsLandscapeSwapped;
 
   const releaseActiveNdsTouch = React.useCallback(() => {
-    if (!ndsTouchActiveRef.current) return;
-    ndsTouchActiveRef.current = false;
+    if (ndsTouchActiveRef.current === null) return;
+    ndsTouchActiveRef.current = null;
     if (useNativeNds) {
       sendNativeNdsTouch(-1, -1, false).catch(() => {});
     } else if (useWasmMelonNds) {
@@ -762,11 +808,6 @@ export const InGameView: React.FC<InGameViewProps> = ({
     }
     return Math.max(0.78, Math.min(1.12, Math.min(deckBox.w / 375, deckBox.h / 310)));
   }, [deckBox, isLandscape]);
-
-  const activePadLayout = React.useMemo(() => {
-    const base = getDefaultPadLayout(isLandscape, systemKey);
-    return { ...base, ...padLayout };
-  }, [padLayout, isLandscape, systemKey]);
 
   const scaledPadLayout = React.useMemo(() => {
     const merged = { ...getDefaultPadLayout(isLandscape, systemKey), ...padLayout };
@@ -870,9 +911,9 @@ export const InGameView: React.FC<InGameViewProps> = ({
   }, []);
 
   React.useEffect(() => {
+    const frame = emuFrameRef.current;
     return () => {
       try {
-        const frame = emuFrameRef.current;
         const win = frame?.contentWindow as any;
         if (win) {
           if (typeof win.destroyEmulator === 'function') {
@@ -1231,38 +1272,6 @@ export const InGameView: React.FC<InGameViewProps> = ({
     </div>
   );
 
-  const renderSystem = () => (
-    <div className="flex items-center justify-center gap-7 pt-1 pb-1 select-none touch-none">
-      <button
-        type="button"
-        {...safeBindPadButton('select')}
-        className="flex flex-col items-center gap-1.5 group touch-none select-none"
-      >
-        <div
-          className="rounded-full gb-rubber-pill -rotate-[25deg]"
-          style={{ width: '3.2rem', height: '0.95rem' }}
-        />
-        <span className={`text-[10px] font-black italic tracking-widest ${theme.accentText} dark:text-zinc-400 uppercase select-none`}>
-          SELECT
-        </span>
-      </button>
-
-      <button
-        type="button"
-        {...safeBindPadButton('start')}
-        className="flex flex-col items-center gap-1.5 group touch-none select-none"
-      >
-        <div
-          className="rounded-full gb-rubber-pill -rotate-[25deg]"
-          style={{ width: '3.2rem', height: '0.95rem' }}
-        />
-        <span className={`text-[10px] font-black italic tracking-widest ${theme.accentText} dark:text-zinc-400 uppercase select-none`}>
-          START
-        </span>
-      </button>
-    </div>
-  );
-
   const renderTransport = (compact = false) => (
     <div
       className={`flex items-center justify-center ${
@@ -1287,15 +1296,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
             return;
           }
           haptics.toggle();
-          setIsPaused((p) => {
-            const next = !p;
-            if (next) {
-              revealTopBar(5000);
-            } else {
-              if (topBarTimer.current) clearTimeout(topBarTimer.current);
-            }
-            return next;
-          });
+          setIsPaused((p) => !p);
         }}
         className={`relative flex items-center justify-center gap-1 ${
           compact
@@ -1380,7 +1381,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
         </button>
       )}
 
-      {/* Fast-Forward Speed Picker: 1x | 2x | 4x | 8x (cycles on tap) */}
+      {/* Fast-Forward Speed Picker: 1x | 2x | 4x | 8x | 16x (cycles on tap) */}
       <button
         type="button"
         aria-label={isFastForward ? `Fast Forward ${ffSpeed}x` : 'Fast Forward 1x'}
@@ -1394,7 +1395,8 @@ export const InGameView: React.FC<InGameViewProps> = ({
             if (s <= 1) return 2;
             if (s === 2) return 4;
             if (s === 4) return 8;
-            return 1;
+            if (s === 8) return 16;
+            return 0;
           });
         }}
         className={`relative flex items-center justify-center gap-1 ${
@@ -1451,7 +1453,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
   );
 
   const playerSrcDoc = React.useMemo(() => {
-    if (!activeGame.real || !romUrl) return '';
+    if (useNativeNds || useWasmMelonNds || !activeGame.real || !romUrl) return '';
     return buildPlayerHtml(EJS_CORES[activeGame.core] || 'gb', romUrl, activeGame.title, {
       tier1: latestTier1Ref.current,
       tier2: latestTier2Ref.current,
@@ -1459,7 +1461,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
       gameId: activeGame.id,
       rendererQuality: latestRendererQualityRef.current,
     });
-  }, [activeGame.core, activeGame.id, activeGame.real, activeGame.title, romUrl]);
+  }, [useNativeNds, useWasmMelonNds, activeGame.core, activeGame.id, activeGame.real, activeGame.title, romUrl]);
 
   const isGba = activeGame.core === 'mgba' || activeGame.shortSystem === 'GBA';
   const isGbc = activeGame.shortSystem === 'GBC';
@@ -1472,18 +1474,29 @@ export const InGameView: React.FC<InGameViewProps> = ({
   const handleNdsPointer = React.useCallback(
     (e: React.PointerEvent<HTMLElement>, phase: 'down' | 'move' | 'up') => {
       if (customizing) return;
-      if (phase === 'move' && !ndsTouchActiveRef.current) return;
       const rect = e.currentTarget.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+      if (phase === 'up') {
+        if (ndsTouchActiveRef.current !== e.pointerId) return;
+        ndsTouchActiveRef.current = null;
+        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
+        if (rect.width <= 0 || rect.height <= 0) {
+          if (useNativeNds) sendNativeNdsTouch(-1, -1, false).catch(() => {});
+          else if (useWasmMelonNds) sendWasmMelonNdsTouch(0, 0, false);
+          return;
+        }
+      } else {
+        if (rect.width <= 0 || rect.height <= 0) return;
+        if (phase === 'down') {
+          if (ndsTouchActiveRef.current !== null && ndsTouchActiveRef.current !== e.pointerId) return;
+          ndsTouchActiveRef.current = e.pointerId;
+          onMarkUserInteracted?.();
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+        } else if (ndsTouchActiveRef.current !== e.pointerId) {
+          return;
+        }
+      }
       const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
       const normY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-      if (phase === 'down') {
-        ndsTouchActiveRef.current = true;
-        try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
-      } else if (phase === 'up') {
-        ndsTouchActiveRef.current = false;
-        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
-      }
       const pressed = phase !== 'up';
       if (useNativeNds) {
         sendNativeNdsTouch(normX, normY, pressed).catch(() => {});
@@ -1491,24 +1504,35 @@ export const InGameView: React.FC<InGameViewProps> = ({
         sendWasmMelonNdsTouch(normX, normY, pressed);
       }
     },
-    [customizing, useNativeNds, useWasmMelonNds]
+    [customizing, useNativeNds, useWasmMelonNds, onMarkUserInteracted]
   );
 
   const handleNdsHybridBottomPointer = React.useCallback(
     (e: React.PointerEvent<HTMLElement>, phase: 'down' | 'move' | 'up') => {
       if (customizing) return;
-      if (phase === 'move' && !ndsTouchActiveRef.current) return;
       const rect = e.currentTarget.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+      if (phase === 'up') {
+        if (ndsTouchActiveRef.current !== e.pointerId) return;
+        ndsTouchActiveRef.current = null;
+        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
+        if (rect.width <= 0 || rect.height <= 0) {
+          if (useNativeNds) sendNativeNdsTouch(-1, -1, false).catch(() => {});
+          else if (useWasmMelonNds) sendWasmMelonNdsBottomTouch(0, 0, false);
+          return;
+        }
+      } else {
+        if (rect.width <= 0 || rect.height <= 0) return;
+        if (phase === 'down') {
+          if (ndsTouchActiveRef.current !== null && ndsTouchActiveRef.current !== e.pointerId) return;
+          ndsTouchActiveRef.current = e.pointerId;
+          onMarkUserInteracted?.();
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+        } else if (ndsTouchActiveRef.current !== e.pointerId) {
+          return;
+        }
+      }
       const u = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
       const v = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-      if (phase === 'down') {
-        ndsTouchActiveRef.current = true;
-        try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
-      } else if (phase === 'up') {
-        ndsTouchActiveRef.current = false;
-        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
-      }
       const pressed = phase !== 'up';
       if (useNativeNds) {
         sendNativeNdsTouch(u, 0.5 + v * 0.5, pressed).catch(() => {});
@@ -1516,7 +1540,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
         sendWasmMelonNdsBottomTouch(u, v, pressed);
       }
     },
-    [customizing, useNativeNds, useWasmMelonNds]
+    [customizing, useNativeNds, useWasmMelonNds, onMarkUserInteracted]
   );
 
   const renderGameScreen = () => {
@@ -1654,8 +1678,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
 
         {isPaused && (
           <div
-            onClick={() => revealTopBar(5000)}
-            className="absolute inset-0 z-20 bg-black/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-4 cursor-pointer select-none"
+            className="absolute inset-0 z-20 bg-black/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-4 select-none"
           >
             <div className="flex flex-col items-center gap-1">
               <Pause className="w-7 h-7 text-amber-400" />
@@ -2092,6 +2115,8 @@ export const InGameView: React.FC<InGameViewProps> = ({
                   startY: e.clientY,
                   origX: clampedX,
                   origY: clampedY,
+                  lastX: clampedX,
+                  lastY: clampedY,
                   moved: false,
                 };
                 try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
@@ -2104,10 +2129,12 @@ export const InGameView: React.FC<InGameViewProps> = ({
                 if (!d.moved && Math.hypot(dx, dy) > 6) d.moved = true;
                 if (d.moved) {
                   const nextX = Math.max(8, Math.min(window.innerWidth - 44, d.origX + dx));
+                  d.lastX = nextX;
                   if (isLandscape) {
                     setMenuXLandscape(nextX);
                   } else {
                     const nextY = Math.max(8, Math.min(window.innerHeight - 44, d.origY + dy));
+                    d.lastY = nextY;
                     setMenuPosPortrait({ x: nextX, y: nextY });
                   }
                 }
@@ -2120,9 +2147,9 @@ export const InGameView: React.FC<InGameViewProps> = ({
                 if (d.moved) {
                   try {
                     if (isLandscape) {
-                      localStorage.setItem('retro_menu_btn_pos_landscape', JSON.stringify(menuXLandscape));
+                      localStorage.setItem('retro_menu_btn_pos_landscape', JSON.stringify(d.lastX));
                     } else {
-                      localStorage.setItem('retro_menu_btn_pos_portrait', JSON.stringify(menuPosPortrait));
+                      localStorage.setItem('retro_menu_btn_pos_portrait', JSON.stringify({ x: d.lastX, y: d.lastY }));
                     }
                   } catch {}
                 } else {
@@ -2132,12 +2159,12 @@ export const InGameView: React.FC<InGameViewProps> = ({
               onPointerCancel={() => {
                 menuDragRef.current = null;
               }}
-              className={`fixed z-50 w-9 h-9 rounded-full flex items-center justify-center border backdrop-blur-md shadow-sm touch-none select-none cursor-grab active:cursor-grabbing transition-colors ${
+              className={`fixed z-50 w-9 h-9 rounded-full flex items-center justify-center border shadow-sm touch-none select-none cursor-grab active:cursor-grabbing transition-colors ${
                 shaders.amoled
-                  ? 'bg-black/60 border-white/10 text-zinc-400 hover:text-zinc-100'
+                  ? 'bg-black/90 border-white/15 text-zinc-300 hover:text-zinc-100'
                   : theme.isLight
-                  ? 'bg-black/10 border-black/10 text-zinc-700 hover:bg-black/15'
-                  : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                  ? 'bg-zinc-100/95 border-black/15 text-zinc-700 hover:bg-zinc-200'
+                  : 'bg-zinc-900/90 border-white/15 text-zinc-300 hover:text-white'
               }`}
               style={
                 isLandscape
@@ -2306,7 +2333,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
                           : 'ORIGINAL'}
                   </button>
                   <span className={`text-[10px] font-mono font-bold shrink-0 ${theme.accentText}`}>
-                    {fps || 60} FPS
+                    {isPaused ? 'PAUSED' : `${fps ?? 0} FPS`}
                   </span>
                 </div>
                 <button
@@ -2496,11 +2523,15 @@ export const InGameView: React.FC<InGameViewProps> = ({
                         </button>
                       )}
 
-                      {launchGame && (
+                      {(onReboot || launchGame) && (
                         <button
                           onClick={() => {
                             setInGameMenuOpen(false);
-                            launchGame(activeGame);
+                            if (onReboot) {
+                              onReboot();
+                            } else {
+                              launchGame?.(activeGame);
+                            }
                             showToast(`Rebooted ${activeGame.title}`);
                           }}
                           className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-zinc-900/90 hover:bg-rose-950/30 border border-zinc-800 hover:border-rose-500/30 text-zinc-400 hover:text-rose-300 text-[11px] font-semibold transition active:scale-95"
@@ -2625,7 +2656,7 @@ export const InGameView: React.FC<InGameViewProps> = ({
                   ? `min(calc(100vw - 120px), calc(100lvh * ${screenRatio} * ${screenScale}))`
                   : isLandscape
                   ? `min(100%, calc((100lvh - ${Math.round(22 * transportScale + 10)}px) * ${screenRatio} * ${screenScale}))`
-                  : shaders.edgeToEdge
+                  : shaders.edgeToEdge && !isNds
                   ? `calc(100% * ${screenScale})`
                   : `min(100%, calc(48lvh * ${screenRatio} * ${screenScale}))`,
                 height: 'auto',

@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { PadGroupId, PadLayout } from '../../types';
 import { DEFAULT_PAD_LAYOUT, PAD_LABELS } from '../../constants/controls';
 import { haptics } from '../../services/haptics';
@@ -35,8 +35,26 @@ export function PadGroup({
   children
 }: PadGroupProps) {
   const g = layout?.[id] || DEFAULT_PAD_LAYOUT[id] || { x: 0.5, y: 0.5, s: 1 };
-  const dragging = useRef(false);
+  const dragPointerId = useRef<number | null>(null);
   const lastSnapRef = useRef<{ x: number | null; y: number | null } | null>(null);
+
+  useEffect(() => {
+    if (!customizing && dragPointerId.current !== null) {
+      dragPointerId.current = null;
+      lastSnapRef.current = null;
+      onSnapGuide?.(null);
+    }
+  }, [customizing, onSnapGuide]);
+
+  const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragPointerId.current !== e.pointerId) return;
+    dragPointerId.current = null;
+    lastSnapRef.current = null;
+    onSnapGuide?.(null);
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch (err) {}
+  };
 
   return (
     <div
@@ -63,16 +81,17 @@ export function PadGroup({
             selected ? 'border-emerald-400 bg-emerald-400/20 shadow-xl' : 'border-white/40 bg-white/5 hover:border-emerald-400/60'
           }`}
           onPointerDown={(e) => {
+            if (dragPointerId.current !== null) return;
             e.preventDefault();
             e.stopPropagation();
             try {
               (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
             } catch (err) {}
-            dragging.current = true;
+            dragPointerId.current = e.pointerId;
             onSelect(id);
           }}
           onPointerMove={(e) => {
-            if (!dragging.current || !deckRef.current) return;
+            if (dragPointerId.current !== e.pointerId || !deckRef.current) return;
             const r = deckRef.current.getBoundingClientRect();
             const rawX = Math.min(0.97, Math.max(0.03, (e.clientX - r.left) / r.width));
             const rawY = Math.min(0.97, Math.max(0.03, (e.clientY - r.top) / r.height));
@@ -143,26 +162,9 @@ export function PadGroup({
             onSnapGuide?.(isSnapped ? { x: snapX, y: snapY, label: snapLabel } : null);
             onMove(id, finalX, finalY);
           }}
-          onPointerUp={(e) => {
-            if (dragging.current) {
-              dragging.current = false;
-              lastSnapRef.current = null;
-              onSnapGuide?.(null);
-              try {
-                (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-              } catch (err) {}
-            }
-          }}
-          onPointerCancel={(e) => {
-            if (dragging.current) {
-              dragging.current = false;
-              lastSnapRef.current = null;
-              onSnapGuide?.(null);
-              try {
-                (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-              } catch (err) {}
-            }
-          }}
+          onPointerUp={finishDrag}
+          onPointerCancel={finishDrag}
+          onLostPointerCapture={finishDrag}
         />
       )}
     </div>

@@ -63,11 +63,6 @@ export function sanitizeLibretroTitle(title: string): string {
   return title.replace(/[&*\/:\`<>?\\|"]/g, '_').trim();
 }
 
-/** Capitalize words for Title Case matching */
-export function toTitleCase(str: string): string {
-  return str.replace(/\b[a-z]/g, (c) => c.toUpperCase());
-}
-
 /** Map a game object to its Libretro thumbnails system folder (e.g. "Nintendo - Game Boy Color") */
 export function getLibretroSystem(game: any): string | null {
   if (!game) return null;
@@ -185,7 +180,7 @@ export function getBoxartUrls(game: any): string[] {
   const combined = [
     ...urls,
     ...primaryUrls,
-    `https://thumbnails.libretro.com/${encodedLibSystem}/Named_Boxarts/${encodeURIComponent(clean || rawBase)}.png`
+    `https://thumbnails.libretro.com/${encodedLibSystem}/Named_Boxarts/${encodeURIComponent(sanitizeLibretroTitle(clean || rawBase))}.png`
   ];
 
   return Array.from(new Set(combined)).slice(0, 10);

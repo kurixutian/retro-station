@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
+import pkg from '../package.json';
 
-import { Game, SaveSlot, PadLayout, PadGroupId, Theme } from './types';
+import { Game, SaveSlot } from './types';
 import { CORE_MAP, isNdsCore } from './constants/cores';
 import {
   isNativeNdsSupported,
   sendNativeNdsButton,
   setNativeNdsFastForward,
-  pauseNativeNds,
-  resumeNativeNds,
+  setNativeNdsMuted,
   stopNativeNds,
   getNativeNdsSram,
   getNativeNdsState,
@@ -18,8 +20,6 @@ import {
   isValidMelonDsState,
   sendWasmMelonNdsButton,
   setWasmMelonNdsFastForward,
-  pauseWasmMelonNds,
-  resumeWasmMelonNds,
   setWasmMelonNdsMuted,
   stopWasmMelonNds,
   getWasmMelonNdsSram,
@@ -51,6 +51,7 @@ import {
   syncNow,
   recordDeletedGame,
   unrecordDeletedGame,
+  recordDeletedItem,
   getDeletedGameIds,
   setGameplayActive,
   SETTINGS_SYNC_KEY,
@@ -69,8 +70,7 @@ import { ControlsModal } from './components/modals/ControlsModal';
 import { MissingRomModal } from './components/modals/MissingRomModal';
 import { PatchManagerModal } from './components/modals/PatchManagerModal';
 import { CartridgeInstallOverlay } from './components/common/CartridgeInstallOverlay';
-import { computeCrc32, formatCrc32Hex } from './services/bpsPatcher';
-import { identifyRomBytes } from './services/romIdentity';
+import { identifyRomBytesAsync } from './services/romIdentity';
 import type { RendererDiagnosticsSnapshot } from './renderer/types';
 import {
   derivedRomKey,
@@ -82,7 +82,7 @@ import { autoFetchAndCacheBoxart } from './services/boxartResolver';
 import { isZipFile, isZipBuffer, extractRomsFromZip, isRarFile, isRarBuffer, extractRomsFromRar } from './services/romArchive';
 import { useGamepadInput } from './hooks/useGamepadInput';
 
-const APP_VERSION = '1.3.2';
+const APP_VERSION = pkg.version;
 const RELEASES_API_URL = 'https://api.github.com/repos/kurixutian/retro-station/releases/latest';
 const TAGS_API_URL = 'https://api.github.com/repos/kurixutian/retro-station/tags?per_page=10';
 const UPDATE_CHECK_COOLDOWN_MS = 60 * 60 * 1000;
@@ -153,58 +153,66 @@ function applySlotUpdates(
 
     for (const targetId of Array.from(targetIds)) {
       const list = next[targetId] || createEmptySlotsForGame(targetId);
-      next[targetId] = list.map((s) =>
-        s.slot === slotN
-          ? val
-            ? {
-                slot: slotN,
-                empty: false,
-                label: val.label || `Slot #${slotN}`,
-                timestamp: val.timestamp || '',
-                score: 0,
-                frame: 0,
-                screenshot: val.screenshot || null,
-                stateData: {
-                  version: 'EJS_STATE',
-                  gameId: targetId,
-                  timestamp: val.timestamp,
-                  lazyIdbKey: key,
-                },
-              }
-            : {
-                slot: slotN,
-                empty: true,
-                label: 'Empty Slot',
-                timestamp: null,
-                score: 0,
-                frame: 0,
-                screenshot: null,
-                stateData: null,
-              }
-          : s
-      );
+      const updatedSlot: SaveSlot = val
+        ? {
+            slot: slotN,
+            empty: false,
+            label: val.label || `Slot #${slotN}`,
+            timestamp: val.timestamp || '',
+            score: 0,
+            frame: 0,
+            screenshot: val.screenshot || null,
+            stateData: {
+              version: 'EJS_STATE',
+              gameId: targetId,
+              timestamp: val.timestamp,
+              lazyIdbKey: key,
+            },
+          }
+        : {
+            slot: slotN,
+            empty: true,
+            label: 'Empty Slot',
+            timestamp: null,
+            score: 0,
+            frame: 0,
+            screenshot: null,
+            stateData: null,
+          };
+      const exists = list.some((s) => s.slot === slotN);
+      next[targetId] = exists
+        ? list.map((s) => (s.slot === slotN ? updatedSlot : s))
+        : [...list, updatedSlot].sort((a, b) => a.slot - b.slot);
     }
   }
   return next;
 }
 
+function parseStateSlotKey(key: string): { gId: string; slotN: number } | null {
+  const parts = key.split(':');
+  const slotN = parseInt(parts[parts.length - 1], 10);
+  if (!Number.isFinite(slotN) || slotN <= 0) return null;
+  const maybeEngine = parts.length >= 4 ? parts[parts.length - 2] : '';
+  const isUnifiedMelon = maybeEngine === 'melonds';
+  const isLegacyEngine = maybeEngine === 'native-melondsds' || maybeEngine === 'wasm-desmume2015';
+  if (isLegacyEngine) {
+    if (!isNativeNdsSupported() || maybeEngine !== 'native-melondsds') return null;
+  }
+  const gId = isUnifiedMelon || isLegacyEngine
+    ? parts.slice(1, parts.length - 2).join(':')
+    : parts.slice(1, parts.length - 1).join(':');
+  if (!gId) return null;
+  return { gId, slotN };
+}
+
 async function readSavedSlotsFromIdb(): Promise<SlotUpdateRecord[]> {
   const entries = await idbGetEntriesByPrefix('state:');
   const pendingSlots: SlotUpdateRecord[] = [];
-  const nativeNds = isNativeNdsSupported();
   for (const [key, val] of entries) {
-    const parts = key.split(':');
-    const slotN = parseInt(parts[parts.length - 1], 10);
-    const maybeEngine = parts.length >= 4 ? parts[parts.length - 2] : '';
-    const isUnifiedMelon = maybeEngine === 'melonds';
-    const isLegacyEngine = maybeEngine === 'native-melondsds' || maybeEngine === 'wasm-desmume2015';
-    if (isLegacyEngine) {
-      if (!nativeNds || maybeEngine !== 'native-melondsds') continue;
+    const parsed = parseStateSlotKey(key);
+    if (val && parsed) {
+      pendingSlots.push({ gId: parsed.gId, slotN: parsed.slotN, key, val });
     }
-    const gId = isUnifiedMelon || isLegacyEngine
-      ? parts.slice(1, parts.length - 2).join(':')
-      : parts.slice(1, parts.length - 1).join(':');
-    if (val && gId && slotN) pendingSlots.push({ gId, slotN, key, val });
   }
   return pendingSlots;
 }
@@ -316,6 +324,7 @@ export default function App() {
         .then(() => markLocalSaveModified(`cover:${gameId}`))
         .catch(() => {});
     } else {
+      recordDeletedItem(`cover:${gameId}`);
       idbDelete(`cover:${gameId}`)
         .then(() => markLocalSaveModified(`cover:${gameId}`))
         .catch(() => {});
@@ -367,7 +376,8 @@ export default function App() {
     missingRomDataRef.current = missingRomData;
   }, [missingRomData]);
 
-  const launchGameRef = useRef<((game: Game, optionalStateData?: any) => void) | null>(null);
+  const launchGameRef = useRef<((game: Game, optionalStateData?: any, opts?: { ignoreAutosave?: boolean }) => void) | null>(null);
+  const launchSeqRef = useRef(0);
 
   useEffect(() => {
     const unsub = subscribeSyncStatus((st) => setCloudStatus(st));
@@ -501,13 +511,10 @@ export default function App() {
         (async () => {
           const updates: Array<{ gId: string; slotN: number; key: string; val: any }> = [];
           for (const key of stateKeys) {
-            const parts = key.split(':');
-            const slotN = parseInt(parts[parts.length - 1], 10);
-            const gId = parts.slice(1, parts.length - 1).join(':');
+            const parsed = parseStateSlotKey(key);
+            if (!parsed) continue;
             const val = await idbGet(key).catch(() => null);
-            if (gId && slotN) {
-              updates.push({ gId, slotN, key, val });
-            }
+            updates.push({ gId: parsed.gId, slotN: parsed.slotN, key, val });
           }
           if (updates.length > 0) {
             setSavesByGameId((prev) => applySlotUpdates(prev, updates));
@@ -614,36 +621,9 @@ export default function App() {
 
   // In-Game Emulation Runtime State
   const [isPaused, setIsPaused] = useState(false);
-  const [topBarVisible, setTopBarVisible] = useState(false);
-  const topBarTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const revealTopBar = useCallback((customDuration?: number) => {
-    setTopBarVisible(true);
-    if (topBarTimer.current) clearTimeout(topBarTimer.current);
-    const duration = typeof customDuration === 'number' ? customDuration : (isPaused ? 5000 : 3000);
-    topBarTimer.current = setTimeout(() => setTopBarVisible(false), duration);
-  }, [isPaused]);
-
-  useEffect(() => {
-    if (isPaused) {
-      revealTopBar(5000);
-    } else {
-      if (topBarTimer.current) {
-        clearTimeout(topBarTimer.current);
-        topBarTimer.current = null;
-      }
-      setTopBarVisible(false);
-    }
-  }, [isPaused, revealTopBar]);
-
-  useEffect(() => {
-    if (currentView === 'ingame') {
-      revealTopBar(2500);
-    }
-  }, [currentView, revealTopBar]);
 
   const [isRewinding, setIsRewinding] = useState(false);
-  // 0 = off; 2 / 3 / 4 / 8 = fast-forward multiplier
+  // 0 = off; 2 / 4 / 8 / 16 = fast-forward multiplier
   const [ffSpeed, setFfSpeed] = useState<number>(0);
   const isNdsActive = isNdsCore(activeGame?.core);
   const isNativeNdsActive = isNdsActive && isNativeNdsSupported();
@@ -709,7 +689,12 @@ export default function App() {
     }
 
     try {
-      localStorage.setItem('retro_games', JSON.stringify(games));
+      const gamesForStorage = games.map((g) =>
+        g.customCover && g.customCover.startsWith('data:')
+          ? { ...g, customCover: undefined }
+          : g
+      );
+      localStorage.setItem('retro_games', JSON.stringify(gamesForStorage));
       if (isFirstMountRef.current) {
         isFirstMountRef.current = false;
         return;
@@ -795,8 +780,25 @@ export default function App() {
     sendKey(name, false);
   }, [sendKey]);
 
+  const releaseAllKeys = useCallback(() => {
+    for (const key of Object.keys(keysRef.current)) {
+      if (keysRef.current[key]) {
+        keysRef.current[key] = false;
+        sendKey(key, false);
+      }
+    }
+    setIsRewinding(false);
+  }, [sendKey]);
+
+  const ffSpeedRef = useRef(ffSpeed);
+  ffSpeedRef.current = ffSpeed;
+  const isMutedRef = useRef(isMuted);
+  isMutedRef.current = isMuted;
+
   useEffect(() => {
+    let pendingStateTimer: ReturnType<typeof setTimeout> | null = null;
     const onMsg = (e: MessageEvent) => {
+      if (e.source !== emuFrameRef.current?.contentWindow) return;
       if (e.data?.type === 'ejs-user-input') {
         hasUserInteractedRef.current = true;
         return;
@@ -821,7 +823,10 @@ export default function App() {
       }
       if (e.data?.type !== 'ejs-ready') return;
       const win = emuFrameRef.current?.contentWindow as any;
-      try { win?.setAudioMuted?.(isMuted); } catch (err) {}
+      const curMuted = isMutedRef.current;
+      const curFfSpeed = ffSpeedRef.current;
+      try { win?.setAudioMuted?.(curMuted); } catch (err) {}
+      try { win?.setFastForward?.(curFfSpeed > 1, curFfSpeed > 1 ? curFfSpeed : 1); } catch (err) {}
 
       if (pendingStateRef.current) {
         const st = pendingStateRef.current;
@@ -830,7 +835,9 @@ export default function App() {
         pendingRtcRef.current = null;
         const stateToLoad = normalizeBinaryData(st);
         if (stateToLoad) {
-          setTimeout(() => {
+          if (pendingStateTimer) clearTimeout(pendingStateTimer);
+          pendingStateTimer = setTimeout(() => {
+            pendingStateTimer = null;
             try {
               const w = emuFrameRef.current?.contentWindow as any;
               if (w?.loadStateData) {
@@ -856,8 +863,11 @@ export default function App() {
       }
     };
     window.addEventListener('message', onMsg);
-    return () => window.removeEventListener('message', onMsg);
-  }, [activeGame?.core, activeGame?.id, isMuted]);
+    return () => {
+      window.removeEventListener('message', onMsg);
+      if (pendingStateTimer) clearTimeout(pendingStateTimer);
+    };
+  }, [activeGame?.core, activeGame?.id]);
 
   const [fps, setFps] = useState(60);
   const [rendererDiags, setRendererDiags] = useState<RendererDiagnosticsSnapshot | null>(null);
@@ -1048,6 +1058,7 @@ export default function App() {
     const normalized = normalizeAccentId(id);
     setAccentId(normalized);
     try { localStorage.setItem('retro_accent', normalized); } catch (e) {}
+    markLocalSaveModified(SETTINGS_SYNC_KEY).catch(() => {});
     const label = ACCENT_COLORS.find((c) => c.id === normalized)?.name || normalized;
     showToast(`Accent Color: ${label}`);
   };
@@ -1110,8 +1121,14 @@ export default function App() {
     setIsMuted(next);
     soundFX.muted = next;
     try {
+      if (isNativeNdsActive) {
+        setNativeNdsMuted(next).catch(() => {});
+        showToast(next ? 'Game Audio Muted' : 'Game Audio On');
+        return;
+      }
       if (isWasmMelonNdsActive) {
         setWasmMelonNdsMuted(next);
+        showToast(next ? 'Game Audio Muted' : 'Game Audio On');
         return;
       }
       const win = emuFrameRef.current?.contentWindow as any;
@@ -1125,15 +1142,24 @@ export default function App() {
     showToast(next ? 'Game Audio Muted' : 'Game Audio On');
   };
 
-  const handleRomSelectedForMissingGame = async (file: File) => {
+  const handleRomSelectedForMissingGame = async (file: File, fromCloud?: boolean) => {
     if (!missingRomData) return;
     const { game, optionalStateData } = missingRomData;
     try {
+      if (fromCloud) {
+        setMissingRomData(null);
+        showToast(`Downloaded ROM for ${game.title}! Launching...`);
+        launchGame(game, optionalStateData);
+        return;
+      }
+
       let romFile = file;
       let isZip = isZipFile(file);
-      if (!isZip) {
-        const header = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+      let isRar = isRarFile(file);
+      if (!isZip && !isRar) {
+        const header = new Uint8Array(await file.slice(0, 7).arrayBuffer());
         if (isZipBuffer(header)) isZip = true;
+        else if (isRarBuffer(header)) isRar = true;
       }
 
       if (isZip) {
@@ -1141,6 +1167,18 @@ export default function App() {
         const extracted = await extractRomsFromZip(file);
         if (!extracted.length) {
           showToast('No supported ROM found in zip file');
+          return;
+        }
+        const match =
+          extracted.find((r) => r.name.toLowerCase() === game.fileName?.toLowerCase()) ||
+          extracted.find((r) => r.name.toLowerCase().includes(game.title.toLowerCase())) ||
+          extracted[0];
+        romFile = match;
+      } else if (isRar) {
+        setCartridgeLoading({ title: game.title, mode: 'install' });
+        const extracted = await extractRomsFromRar(file);
+        if (!extracted.length) {
+          showToast('No supported ROM found in RAR archive');
           return;
         }
         const match =
@@ -1170,14 +1208,8 @@ export default function App() {
     // 2. Clean up all IndexedDB keys for this game
     await idbDeleteGameData(gameId);
 
-    // 3. Update state and localStorage
-    setGames((prev) => {
-      const remaining = prev.filter((g) => g.id !== gameId);
-      const userImportedOnly = remaining.filter((g) => g.real && g.id !== 'pokemon_gold');
-      localStorage.setItem('retro_games', JSON.stringify(remaining));
-      idbPut('library_games', userImportedOnly).catch(() => {});
-      return remaining;
-    });
+    // 3. Update state (persistence useEffect syncs localStorage and IDB)
+    setGames((prev) => prev.filter((g) => g.id !== gameId));
 
     setSavesByGameId((prev) => {
       const next = { ...prev };
@@ -1205,17 +1237,9 @@ export default function App() {
   const renameGame = useCallback((gameId: string, newTitle: string) => {
     const trimmed = newTitle.trim();
     if (!trimmed) return;
-    setGames((prev) => {
-      const updated = prev.map((g) =>
-        g.id === gameId ? { ...g, customTitle: trimmed } : g
-      );
-      try {
-        localStorage.setItem('retro_games', JSON.stringify(updated));
-      } catch (e) {}
-      const userImportedOnly = updated.filter((g) => g.real && g.id !== 'pokemon_gold');
-      idbPut('library_games', userImportedOnly).catch(() => {});
-      return updated;
-    });
+    setGames((prev) =>
+      prev.map((g) => (g.id === gameId ? { ...g, customTitle: trimmed } : g))
+    );
     setDetailGame((d) => (d?.id === gameId ? { ...d, customTitle: trimmed } : d));
     setActiveGame((a) => (a.id === gameId ? { ...a, customTitle: trimmed } : a));
     markLocalSaveModified('retro_games');
@@ -1223,7 +1247,7 @@ export default function App() {
     showToast('Game renamed');
   }, [showToast]);
 
-  const importRomFiles = async (files: File[]) => {
+  const importRomFiles = async (files: File[], isPatched = false) => {
     if (!files.length) return;
 
     const cartridgeTones = [
@@ -1255,8 +1279,8 @@ export default function App() {
       };
 
       const fullBytes = new Uint8Array(await file.arrayBuffer());
-      const crcHex = formatCrc32Hex(computeCrc32(fullBytes));
-      const romIdentity = identifyRomBytes(fullBytes, detected.shortSystem);
+      const romIdentity = await identifyRomBytesAsync(fullBytes, detected.shortSystem);
+      const crcHex = romIdentity.crc32;
       const engineType = coreToEngine[detected.core] || 'pokegold';
       const coverGradient = cartridgeTones[(games.length + index) % cartridgeTones.length];
       const cleanTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
@@ -1290,6 +1314,7 @@ export default function App() {
         makerCode: romIdentity.makerCode || undefined,
         revisionLabel: romIdentity.revisionLabel || undefined,
         hasRtc: romIdentity.hasRtc,
+        isPatched: isPatched || existingGame?.isPatched || false,
         launchMode: existingGame?.launchMode || 'original',
         enhancedFileName: existingGame?.enhancedFileName,
         enhancedCrc32: existingGame?.enhancedCrc32,
@@ -1320,11 +1345,7 @@ export default function App() {
 
     setGames((prev) => {
       const remaining = prev.filter((g) => !addedIds.has(g.id));
-      const nextGames = [...newGamesToAdd.map((n) => n.game), ...remaining];
-      const userImportedOnly = nextGames.filter((g) => g.real && g.id !== 'pokemon_gold');
-      localStorage.setItem('retro_games', JSON.stringify(nextGames));
-      idbPut('library_games', userImportedOnly).catch(() => {});
-      return nextGames;
+      return [...newGamesToAdd.map((n) => n.game), ...remaining];
     });
 
     setSavesByGameId((prev) => {
@@ -1358,8 +1379,8 @@ export default function App() {
     if (!targetGame) throw new Error('Game not found.');
 
     const fullBytes = new Uint8Array(await file.arrayBuffer());
-    const crcHex = formatCrc32Hex(computeCrc32(fullBytes));
-    const derivedId = identifyRomBytes(fullBytes, targetGame.shortSystem);
+    const derivedId = await identifyRomBytesAsync(fullBytes, targetGame.shortSystem);
+    const crcHex = derivedId.crc32;
     const idbStore = { get: idbGet, put: idbPut, del: idbDelete };
 
     await backupGameSavesBeforeEnhancement(idbStore, gameId);
@@ -1368,11 +1389,12 @@ export default function App() {
       throw new Error(commitRes.error || 'Failed to commit derived ROM.');
     }
 
-    setGames((prev) => {
-      const nextGames = prev.map((g) =>
+    setGames((prev) =>
+      prev.map((g) =>
         g.id === gameId
           ? {
               ...g,
+              isPatched: true,
               launchMode: 'enhanced' as const,
               enhancedFileName: file.name,
               enhancedCrc32: crcHex,
@@ -1381,12 +1403,8 @@ export default function App() {
               hasPreviousEnhancedCopy: commitRes.hadPrevious,
             }
           : g
-      );
-      const userImportedOnly = nextGames.filter((g) => g.real && g.id !== 'pokemon_gold');
-      localStorage.setItem('retro_games', JSON.stringify(nextGames));
-      idbPut('library_games', userImportedOnly).catch(() => {});
-      return nextGames;
-    });
+      )
+    );
 
     markLocalSaveModified('library_games');
     markLocalSaveModified('retro_games');
@@ -1395,13 +1413,9 @@ export default function App() {
   }, [games, showToast]);
 
   const setGameLaunchMode = useCallback(async (gameId: string, mode: 'original' | 'enhanced') => {
-    setGames((prev) => {
-      const nextGames = prev.map((g) => (g.id === gameId ? { ...g, launchMode: mode } : g));
-      const userImportedOnly = nextGames.filter((g) => g.real && g.id !== 'pokemon_gold');
-      localStorage.setItem('retro_games', JSON.stringify(nextGames));
-      idbPut('library_games', userImportedOnly).catch(() => {});
-      return nextGames;
-    });
+    setGames((prev) =>
+      prev.map((g) => (g.id === gameId ? { ...g, launchMode: mode } : g))
+    );
     markLocalSaveModified('library_games');
     markLocalSaveModified('retro_games');
     showToast(`Launch Mode: ${mode === 'enhanced' ? 'Enhanced (Derived Copy)' : 'Original ROM'}`);
@@ -1414,15 +1428,19 @@ export default function App() {
       showToast('No previous enhanced build available');
       return;
     }
-    setGames((prev) => {
-      const nextGames = prev.map((g) =>
-        g.id === gameId ? { ...g, hasPreviousEnhancedCopy: false } : g
-      );
-      const userImportedOnly = nextGames.filter((g) => g.real && g.id !== 'pokemon_gold');
-      localStorage.setItem('retro_games', JSON.stringify(nextGames));
-      idbPut('library_games', userImportedOnly).catch(() => {});
-      return nextGames;
-    });
+    setGames((prev) =>
+      prev.map((g) =>
+        g.id === gameId
+          ? {
+              ...g,
+              enhancedFileName: undefined,
+              enhancedCrc32: undefined,
+              enhancedSha256: undefined,
+              hasPreviousEnhancedCopy: false,
+            }
+          : g
+      )
+    );
     showToast('Rolled back to previous derived ROM build');
   }, [showToast]);
 
@@ -1484,10 +1502,12 @@ export default function App() {
     }
   };
 
-  const launchGame = useCallback((game: Game, optionalStateData: any = null) => {
+  const launchGame = useCallback((game: Game, optionalStateData: any = null, opts?: { ignoreAutosave?: boolean }) => {
     recordRecentGame(game.id);
     if (game.real) {
+      const seq = ++launchSeqRef.current;
       const hasSlotTarget = Boolean(optionalStateData?.emuState || optionalStateData?.lazyIdbKey);
+      const skipAutosave = hasSlotTarget || Boolean(opts?.ignoreAutosave);
       const launchKey =
         game.launchMode === 'enhanced' && game.hasEnhancedCopy
           ? derivedRomKey(game.id)
@@ -1497,11 +1517,12 @@ export default function App() {
         launchKey !== game.id ? idbGet(game.id).catch(() => null) : Promise.resolve(null),
         idbGet(`srm:${game.id}`).catch(() => null),
         idbGet(`rtc:${game.id}`).catch(() => null),
-        hasSlotTarget ? Promise.resolve(null) : idbGet(`autosave:${game.id}`).catch(() => null),
+        skipAutosave ? Promise.resolve(null) : idbGet(`autosave:${game.id}`).catch(() => null),
         !optionalStateData?.emuState && optionalStateData?.lazyIdbKey
           ? idbGet(optionalStateData.lazyIdbKey).catch(() => null)
           : Promise.resolve(null)
       ]).then(async ([primaryBlob, originalBlob, srm, rtc, autoSt, lazySlotRec]) => {
+        if (seq !== launchSeqRef.current) return;
         let blob = primaryBlob || originalBlob;
         if (!blob) {
           // If Google Drive is linked, attempt seamless on-demand download from Cloud Vault
@@ -1518,10 +1539,13 @@ export default function App() {
             } catch (err) {
               console.warn('[App] Automatic cloud ROM fetch error:', err);
             } finally {
-              setCartridgeLoading(null);
+              if (seq === launchSeqRef.current) {
+                setCartridgeLoading(null);
+              }
             }
           }
         }
+        if (seq !== launchSeqRef.current) return;
 
         if (!blob) {
           // ROM binary not on this device yet! Prompt user to select file
@@ -1538,7 +1562,9 @@ export default function App() {
                 ? await originalBlob.arrayBuffer()
                 : originalBlob
             );
-            const idInfo = identifyRomBytes(origBytes, game.shortSystem);
+            if (seq !== launchSeqRef.current) return;
+            const idInfo = await identifyRomBytesAsync(origBytes, game.shortSystem);
+            if (seq !== launchSeqRef.current) return;
             resolvedGame = {
               ...game,
               sha256: idInfo.sha256,
@@ -1547,13 +1573,10 @@ export default function App() {
               revisionLabel: idInfo.revisionLabel || game.revisionLabel,
               hasRtc: idInfo.hasRtc,
             };
-            setGames((prev) => {
-              const nextGames = prev.map((g) => (g.id === game.id ? resolvedGame : g));
-              localStorage.setItem('retro_games', JSON.stringify(nextGames));
-              return nextGames;
-            });
+            setGames((prev) => prev.map((g) => (g.id === game.id ? resolvedGame : g)));
           } catch {}
         }
+        if (seq !== launchSeqRef.current) return;
 
         setActiveGame(resolvedGame);
         if (hasSlotTarget) {
@@ -1585,6 +1608,7 @@ export default function App() {
             normSrm = dsvToRawSrm(normSrm);
           } catch (err) {
             console.warn('[App] Ignoring corrupt .dsv save on launch:', err);
+            showToast('Could not read existing NDS save (.dsv) — starting without battery save');
             normSrm = null;
           }
         }
@@ -1689,38 +1713,46 @@ export default function App() {
 
       const timeStr0 = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
       const slotIdbKey = getStateSlotKey(game.id, game.core, slotNumber);
+      try {
+        await idbPut(slotIdbKey, {
+          slot: slotNumber,
+          gameId: game.id,
+          gameTitle: game.title,
+          fileName: game.fileName,
+          crc32: game.crc32,
+          label: `Saved ${timeStr0}`,
+          timestamp: timeStr0,
+          screenshot: shot,
+          emuState
+        });
+        markLocalSaveModified(slotIdbKey).catch(() => {});
+      } catch (err) {
+        console.error(err);
+        showToast('Failed to save state — storage may be full');
+        return;
+      }
+
       setSavesByGameId((prev) => {
         const existing = prev[game.id] || createEmptySlotsForGame(game.id);
+        const updatedSlot: SaveSlot = {
+          slot: slotNumber,
+          empty: false,
+          label: `Saved ${timeStr0}`,
+          timestamp: timeStr0,
+          score: 0,
+          frame: 0,
+          screenshot: shot,
+          // Store lightweight IDB pointer instead of retaining 25MB Uint8Array in React heap
+          stateData: { version: 'EJS_STATE', gameId: game.id, timestamp: timeStr0, lazyIdbKey: slotIdbKey }
+        };
+        const exists = existing.some((sl) => sl.slot === slotNumber);
         return {
           ...prev,
-          [game.id]: existing.map((sl) =>
-            sl.slot === slotNumber
-              ? {
-                  slot: slotNumber,
-                  empty: false,
-                  label: `Saved ${timeStr0}`,
-                  timestamp: timeStr0,
-                  score: 0,
-                  frame: 0,
-                  screenshot: shot,
-                  // Store lightweight IDB pointer instead of retaining 25MB Uint8Array in React heap
-                  stateData: { version: 'EJS_STATE', gameId: game.id, timestamp: timeStr0, lazyIdbKey: slotIdbKey }
-                }
-              : sl
-          )
+          [game.id]: exists
+            ? existing.map((sl) => (sl.slot === slotNumber ? updatedSlot : sl))
+            : [...existing, updatedSlot].sort((a, b) => a.slot - b.slot)
         };
       });
-      idbPut(slotIdbKey, {
-        slot: slotNumber,
-        gameId: game.id,
-        gameTitle: game.title,
-        fileName: game.fileName,
-        crc32: game.crc32,
-        label: `Saved ${timeStr0}`,
-        timestamp: timeStr0,
-        screenshot: shot,
-        emuState
-      }).then(() => markLocalSaveModified(slotIdbKey)).catch(console.error);
       soundFX.save();
       showToast(`Saved ${game.title} → Slot #${slotNumber}`);
       return;
@@ -1795,6 +1827,7 @@ export default function App() {
     });
     const targetGame = games.find((g) => g.id === gameId);
     const slotIdbKey = getStateSlotKey(gameId, targetGame?.core, slotNumber);
+    recordDeletedItem(slotIdbKey);
     idbDelete(slotIdbKey)
       .then(() => markLocalSaveModified(slotIdbKey))
       .catch(console.error);
@@ -1806,8 +1839,18 @@ export default function App() {
     if (!hasUserInteractedRef.current) return;
     const areBytesEqual = (a: Uint8Array | null, b: Uint8Array | null) => {
       if (!a || !b || a.length !== b.length) return false;
-      const step = a.length > 65536 ? 16 : 1;
-      for (let i = 0; i < a.length; i += step) {
+      const len = a.length;
+      let i = 0;
+      if ((a.byteOffset & 3) === 0 && (b.byteOffset & 3) === 0 && len >= 4) {
+        const len32 = len >>> 2;
+        const a32 = new Uint32Array(a.buffer, a.byteOffset, len32);
+        const b32 = new Uint32Array(b.buffer, b.byteOffset, len32);
+        for (let j = 0; j < len32; j++) {
+          if (a32[j] !== b32[j]) return false;
+        }
+        i = len32 << 2;
+      }
+      for (; i < len; i++) {
         if (a[i] !== b[i]) return false;
       }
       return true;
@@ -1876,13 +1919,18 @@ export default function App() {
   }, [activeGame?.core, activeGame?.id, activeGame?.real, activeGame?.shortSystem, currentView, isNativeNdsActive, isWasmMelonNdsActive]);
 
   const handleReturnHome = useCallback(async () => {
+    launchSeqRef.current++;
+    releaseAllKeys();
     setInGameMenuOpen(false);
 
     // 1. Flush current game's SRAM/RTC and autosave while iframe is still mounted
     try {
-      await flushLiveProgress(true);
+      await flushLiveProgress(!isNdsActive);
     } catch (e) {
       console.warn('[App] flushLiveProgress on return home warning:', e);
+    }
+    if (isNdsActive && activeGame?.id) {
+      idbDelete(`autosave:${activeGame.id}`).catch(() => {});
     }
 
     // 2. Teardown active emulator instance so no loops or audio linger
@@ -1902,6 +1950,12 @@ export default function App() {
       if (emuFrameRef.current) emuFrameRef.current.src = 'about:blank';
     } catch (e) {}
     setRomUrl(null);
+    setInitialNativeState(undefined);
+    setInitialWasmNdsSram(undefined);
+    setInitialNativeSramBase64(undefined);
+    pendingStateRef.current = null;
+    pendingSrmRef.current = null;
+    pendingRtcRef.current = null;
 
     // 3. Switch back to library view
     setCurrentView('home');
@@ -1917,26 +1971,31 @@ export default function App() {
         console.warn('[CloudSync] Auto-sync on return to library warning:', err);
       });
     }
-  }, [flushLiveProgress]);
+  }, [activeGame?.id, flushLiveProgress, isNativeNdsActive, isNdsActive, isWasmMelonNdsActive, releaseAllKeys]);
 
   useEffect(() => {
     if (currentView !== 'ingame' || !activeGame?.id || !activeGame?.real) return;
     const timer = setInterval(() => {
       flushLiveProgress(!isNdsActive);
     }, 15000);
-    const onHide = () => {
-      flushLiveProgress(true);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushLiveProgress(!isNdsActive);
+      }
     };
-    document.addEventListener('visibilitychange', onHide);
+    const onHide = () => {
+      flushLiveProgress(!isNdsActive);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', onHide);
     window.addEventListener('beforeunload', onHide);
     return () => {
       clearInterval(timer);
-      document.removeEventListener('visibilitychange', onHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', onHide);
       window.removeEventListener('beforeunload', onHide);
     };
-  }, [activeGame?.core, activeGame?.id, activeGame?.real, activeGame?.shortSystem, currentView, flushLiveProgress]);
+  }, [activeGame?.core, activeGame?.id, activeGame?.real, activeGame?.shortSystem, currentView, flushLiveProgress, isNdsActive]);
 
   const exportBatterySave = useCallback(async (game: Game, ext = 'sav') => {
     if (!game) return;
@@ -2004,15 +2063,99 @@ export default function App() {
     }
 
     showToast(`Exported ${outName}${rtcEnabled ? ' (+ .rtc clock)' : ''} (${(normalized.length / 1024).toFixed(1)} KB)`);
-  }, [activeGame?.id, currentView, showToast]);
+  }, [activeGame?.id, currentView, isNativeNdsActive, isWasmMelonNdsActive, showToast]);
+
+  const anyModalOpen = Boolean(
+    globalSettingsOpen ||
+      controlsModalOpen ||
+      cloudModalOpen ||
+      inGameSaveModalMode ||
+      patchManagerOpen ||
+      missingRomData
+  );
+
+  // Release held buttons whenever a modal or the in-game menu opens
+  useEffect(() => {
+    if (anyModalOpen || inGameMenuOpen) {
+      releaseAllKeys();
+    }
+  }, [anyModalOpen, inGameMenuOpen, releaseAllKeys]);
+
+  // Android hardware back button handling
+  const backButtonHandlerRef = useRef<() => void>(() => {});
+  backButtonHandlerRef.current = () => {
+    if (missingRomData) {
+      setMissingRomData(null);
+      return;
+    }
+    if (patchManagerOpen) {
+      setPatchManagerOpen(false);
+      setPatchTargetGameId(null);
+      return;
+    }
+    if (controlsModalOpen) {
+      setControlsModalOpen(false);
+      return;
+    }
+    if (cloudModalOpen) {
+      setCloudModalOpen(false);
+      return;
+    }
+    if (globalSettingsOpen) {
+      setGlobalSettingsOpen(false);
+      return;
+    }
+    if (inGameSaveModalMode) {
+      setInGameSaveModalMode(null);
+      return;
+    }
+    if (detailGame) {
+      setDetailGame(null);
+      return;
+    }
+    if (currentView === 'ingame') {
+      if (customizing) {
+        setCustomizing(false);
+      } else {
+        setInGameMenuOpen((o) => !o);
+      }
+      return;
+    }
+    CapApp.minimizeApp().catch(() => {});
+  };
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const listenerPromise = CapApp.addListener('backButton', () => {
+      backButtonHandlerRef.current();
+    });
+    return () => {
+      listenerPromise.then((h) => h.remove()).catch(() => {});
+    };
+  }, []);
 
   // Keyboard controls with zero collision & hotkeys
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (currentView !== 'ingame') return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (anyModalOpen) return;
+
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault();
       }
+      if (e.repeat) return;
+
       // D-Pad / Movement
       if (e.code === 'ArrowUp' || e.code === 'KeyW') setButtonDown('up');
       if (e.code === 'ArrowDown' || e.code === 'KeyS') setButtonDown('down');
@@ -2042,9 +2185,10 @@ export default function App() {
       if (e.code === 'KeyR' || e.code === 'Backspace') setIsRewinding(true);
       if (e.code === 'KeyF') {
         setFfSpeed((s) => {
-          if (s === 0) return 2;
+          if (s <= 1) return 2;
           if (s === 2) return 4;
           if (s === 4) return 8;
+          if (s === 8) return 16;
           return 0;
         });
       }
@@ -2080,7 +2224,7 @@ export default function App() {
     };
 
     const onBlur = () => {
-      setIsRewinding(false);
+      releaseAllKeys();
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -2091,24 +2235,25 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [currentView, setButtonDown, setButtonUp, activeGame, toggleAudio, saveStateToGameSlot, loadStateFromGameSlot]);
+  }, [currentView, anyModalOpen, setButtonDown, setButtonUp, releaseAllKeys, activeGame, toggleAudio, saveStateToGameSlot, loadStateFromGameSlot, showToast]);
+
+  const handleToggleInGameMenu = useCallback(() => {
+    setInGameMenuOpen((o) => !o);
+  }, []);
 
   // Gamepad API integration hook (isolated 60fps RAF polling)
   useGamepadInput({
     isActive: currentView === 'ingame',
     onButtonDown: setButtonDown,
     onButtonUp: setButtonUp,
+    onToggleMenu: handleToggleInGameMenu,
     onShowToast: showToast,
   });
 
-  // Real WASM Core FPS Readback — strictly gated to when Top HUD Bar is visible (zero renders during normal play)
+  // Real WASM Core FPS Readback — strictly gated to when the In-Game Menu is open & running
   useEffect(() => {
-    if (currentView !== 'ingame' || !activeGame.real || !topBarVisible) return;
+    if (currentView !== 'ingame' || !activeGame.real || !inGameMenuOpen || isPaused) return;
     const syncMeasuredFps = () => {
-      if (isPaused) {
-        setFps(0);
-        return;
-      }
       try {
         if (isWasmMelonNdsActive) {
           const measured = getWasmMelonNdsFps();
@@ -2117,7 +2262,7 @@ export default function App() {
         }
         const win = emuFrameRef.current?.contentWindow as any;
         const measured = typeof win?.getMeasuredFps === 'function' ? win.getMeasuredFps() : 60;
-        const clamped = Number.isFinite(measured) && measured > 0 ? Math.min(60, Math.round(measured)) : 60;
+        const clamped = Number.isFinite(measured) && measured > 0 ? Math.round(measured) : 60;
         setFps((prev) => (prev === clamped ? prev : clamped));
       } catch {
         setFps((prev) => (prev === 60 ? prev : 60));
@@ -2126,22 +2271,17 @@ export default function App() {
     syncMeasuredFps();
     const timer = setInterval(syncMeasuredFps, 500);
     return () => clearInterval(timer);
-  }, [activeGame.real, currentView, isPaused, topBarVisible]);
+  }, [activeGame.real, currentView, inGameMenuOpen, isPaused, isWasmMelonNdsActive]);
 
   // Renderer diagnostics readback — strictly gated to when the Settings modal is open
   // during gameplay (1 Hz; no readPixels; never leaves the device).
   useEffect(() => {
-    if (!globalSettingsOpen || currentView !== 'ingame' || !activeGame.real) {
+    if (!globalSettingsOpen || currentView !== 'ingame' || !activeGame.real || isNdsActive) {
       setRendererDiags((prev) => (prev === null ? prev : null));
       return;
     }
     const readDiags = () => {
       try {
-        if (isWasmMelonNdsActive) {
-          const measured = getWasmMelonNdsFps();
-          setFps((prev) => (prev === measured ? prev : measured));
-          return;
-        }
         const win = emuFrameRef.current?.contentWindow as any;
         const diag =
           typeof win?.getRendererDiagnostics === 'function' ? win.getRendererDiagnostics() : null;
@@ -2159,9 +2299,10 @@ export default function App() {
     readDiags();
     const timer = setInterval(readDiags, 1000);
     return () => clearInterval(timer);
-  }, [globalSettingsOpen, currentView, activeGame.real, emuFrameRef]);
+  }, [globalSettingsOpen, currentView, activeGame.real, isNdsActive, emuFrameRef]);
 
   useEffect(() => {
+    if (currentView !== 'ingame') return;
     try {
       if (isNativeNdsActive) {
         setNativeNdsFastForward(ffSpeed > 1, ffSpeed > 1 ? ffSpeed : 1).catch(() => {});
@@ -2172,53 +2313,18 @@ export default function App() {
         return;
       }
       const win = emuFrameRef.current?.contentWindow as any;
-      if (typeof win?.setFastForward === 'function') {
-        win.setFastForward(ffSpeed > 1, ffSpeed);
-      } else {
-        const emu = getEmu();
-        if (emu) {
-          const r = ffSpeed > 1 ? ffSpeed : 1;
-          const active = ffSpeed > 1;
-          if (typeof emu.handleSpecialOptions === 'function') {
-            if (active) {
-              emu.handleSpecialOptions('ff-ratio', String(r));
-              if (!emu.isFastForward) emu.handleSpecialOptions('fastForward', 'enabled');
-            } else {
-              emu.handleSpecialOptions('fastForward', 'disabled');
-            }
-          } else if (emu.gameManager) {
-            const gm = emu.gameManager;
-            if (active) {
-              if (typeof gm.toggleFastForward === 'function') gm.toggleFastForward(0);
-              if (typeof gm.setFastForwardRatio === 'function') gm.setFastForwardRatio(r);
-              setTimeout(() => {
-                try { if (typeof gm.toggleFastForward === 'function') gm.toggleFastForward(1); } catch (e) {}
-              }, 15);
-            } else {
-              if (typeof gm.setFastForwardRatio === 'function') gm.setFastForwardRatio(1);
-              if (typeof gm.toggleFastForward === 'function') gm.toggleFastForward(0);
-            }
-          }
-        }
-      }
+      win?.setFastForward?.(ffSpeed > 1, ffSpeed);
       Object.entries(keysRef.current).forEach(([k, down]) => {
         if (down) win?.simulateButton?.(k, true);
       });
     } catch (e) {}
-  }, [ffSpeed, isNativeNdsActive, isWasmMelonNdsActive]);
+  }, [currentView, ffSpeed, isNativeNdsActive, isWasmMelonNdsActive]);
 
   useEffect(() => {
-    if (!activeGame.real) return;
+    if (currentView !== 'ingame' || !activeGame.real) return;
     try {
-      if (isNativeNdsActive) {
-        (isPaused ? pauseNativeNds() : resumeNativeNds()).catch(() => {});
-        return;
-      }
-      if (isWasmMelonNdsActive) {
-        if (isPaused) pauseWasmMelonNds();
-        else resumeWasmMelonNds();
-        return;
-      }
+      // NDS pause/resume is owned by InGameView once the emulator instance is ready
+      if (isNativeNdsActive || isWasmMelonNdsActive) return;
       const win = emuFrameRef.current?.contentWindow as any;
       if (typeof win?.setPaused === 'function') {
         win.setPaused(isPaused);
@@ -2234,11 +2340,24 @@ export default function App() {
           }
         }
       }
-      if (!isPaused) {
-        win?.setAudioMuted?.(isMuted);
-      }
     } catch (e) {}
-  }, [activeGame.real, isPaused, isMuted, isNativeNdsActive, isWasmMelonNdsActive]);
+  }, [currentView, activeGame.real, isPaused, isNativeNdsActive, isWasmMelonNdsActive]);
+
+  useEffect(() => {
+    if (currentView !== 'ingame' || !activeGame.real) return;
+    try {
+      if (isNativeNdsActive) {
+        setNativeNdsMuted(isMuted).catch(() => {});
+        return;
+      }
+      if (isWasmMelonNdsActive) {
+        setWasmMelonNdsMuted(isMuted);
+        return;
+      }
+      const win = emuFrameRef.current?.contentWindow as any;
+      win?.setAudioMuted?.(isMuted);
+    } catch (e) {}
+  }, [currentView, activeGame.real, isMuted, isNativeNdsActive, isWasmMelonNdsActive]);
 
   useEffect(() => {
     if (!activeGame.real) return;
@@ -2325,8 +2444,11 @@ export default function App() {
           el.removeEventListener('touchstart', onTouchStart);
           el.removeEventListener('touchend', onTouchEnd);
           el.removeEventListener('touchcancel', onTouchEnd);
-          if (activePadTouchesRef.current[keyName] != null) {
-            activePadTouchesRef.current[keyName] = null;
+          const hadTouch = activePadTouchesRef.current[keyName] != null;
+          const hadPointer = activePadPointersRef.current[keyName] != null;
+          if (hadTouch) activePadTouchesRef.current[keyName] = null;
+          if (hadPointer) activePadPointersRef.current[keyName] = null;
+          if (hadTouch || hadPointer) {
             el.dataset.pressed = 'false';
             setButtonUpRef.current(keyName);
           }
@@ -2458,7 +2580,6 @@ export default function App() {
             const nextTheme = theme.isLight ? 'midnight' : 'trooper';
             applyTheme(nextTheme);
           }}
-          onRenameGame={renameGame}
         />
       )}
 
@@ -2483,11 +2604,11 @@ export default function App() {
           toggleAudio={toggleAudio}
           inGameMenuOpen={inGameMenuOpen}
           setInGameMenuOpen={setInGameMenuOpen}
-          topBarVisible={topBarVisible}
-          revealTopBar={revealTopBar}
           flushLiveProgress={flushLiveProgress}
           setCurrentView={(v) => setCurrentView(v as any)}
           onReturnHome={handleReturnHome}
+          onMarkUserInteracted={() => { hasUserInteractedRef.current = true; }}
+          onReboot={() => { if (activeGame) launchGame(activeGame, null, { ignoreAutosave: true }); }}
           setInGameSaveModalMode={setInGameSaveModalMode}
           setGlobalSettingsOpen={setGlobalSettingsOpen}
           exportBatterySave={exportBatterySave}
@@ -2511,7 +2632,6 @@ export default function App() {
           bindPadButton={bindPadButton}
           setButtonDown={setButtonDown}
           setButtonUp={setButtonUp}
-          topBarTimer={topBarTimer}
           fps={fps}
           launchGame={launchGame}
           systemKey={currentSystemKey}
@@ -2519,12 +2639,7 @@ export default function App() {
           toggleShader={toggleShader}
           updateShaderPatch={updateShaderPatch}
           profileRev={profileRev}
-          setColorProfile={setColorProfile}
           savesByGameId={savesByGameId}
-          onToggleLightDark={() => {
-            const nextTheme = theme.isLight ? 'midnight' : 'trooper';
-            applyTheme(nextTheme);
-          }}
         />
       )}
 
@@ -2549,12 +2664,10 @@ export default function App() {
           setInGameSaveModalMode(null);
         }}
         targetGame={detailGame || activeGame}
-        activeGame={activeGame}
         currentView={currentView}
         theme={theme}
         savesByGameId={savesByGameId}
         launchGame={launchGame}
-        exportBatterySave={exportBatterySave}
         deleteRom={deleteRom}
         loadStateFromGameSlot={loadStateFromGameSlot}
         saveStateToGameSlot={saveStateToGameSlot}
@@ -2618,7 +2731,7 @@ export default function App() {
         initialGameId={patchTargetGameId}
         theme={theme}
         onImportPatchedRom={async (patchedFile) => {
-          await importRomFiles([patchedFile]);
+          await importRomFiles([patchedFile], true);
         }}
         onUpdateExistingGameRom={updateExistingGameRom}
         showToast={showToast}

@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   Cloud,
   X,
-  Check,
   RefreshCw,
   ShieldCheck,
   LogOut,
@@ -47,7 +46,6 @@ import {
   isBrowserFolderImportSupported,
 } from '../../services/backup';
 import { isNativeBackupFolderSupported } from '../../services/storage/nativeBackupFolder';
-import { saveFileToDevice } from '../../services/storage/saveSlots';
 
 interface CloudSyncModalProps {
   isOpen: boolean;
@@ -84,12 +82,36 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const canImportFolder = isApk || isBrowserFolderImportSupported();
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
-  const [readyBackup, setReadyBackup] = useState<{ blob: Blob; fileName: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const disconnectTimerRef = useRef<number | null>(null);
+  const clearCloudTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    return () => {
+      if (disconnectTimerRef.current !== null) {
+        window.clearTimeout(disconnectTimerRef.current);
+        disconnectTimerRef.current = null;
+      }
+      if (clearCloudTimerRef.current !== null) {
+        window.clearTimeout(clearCloudTimerRef.current);
+        clearCloudTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      if (disconnectTimerRef.current !== null) {
+        window.clearTimeout(disconnectTimerRef.current);
+        disconnectTimerRef.current = null;
+      }
+      if (clearCloudTimerRef.current !== null) {
+        window.clearTimeout(clearCloudTimerRef.current);
+        clearCloudTimerRef.current = null;
+      }
+      return;
+    }
     const current = getSyncStatus();
     setUser(current.user);
     setSyncStatus(current.status);
@@ -100,7 +122,6 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     setConfirmDisconnect(false);
     setConfirmClearCloud(false);
     setRomSyncOn(isRomSyncEnabled());
-    setReadyBackup(null);
     setBackupMsg(null);
 
     const unsub = subscribeSyncStatus((status, details) => {
@@ -186,8 +207,18 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const handleDisconnect = async () => {
     if (!confirmDisconnect) {
       setConfirmDisconnect(true);
-      setTimeout(() => setConfirmDisconnect(false), 4000);
+      if (disconnectTimerRef.current !== null) {
+        window.clearTimeout(disconnectTimerRef.current);
+      }
+      disconnectTimerRef.current = window.setTimeout(() => {
+        disconnectTimerRef.current = null;
+        setConfirmDisconnect(false);
+      }, 4000);
       return;
+    }
+    if (disconnectTimerRef.current !== null) {
+      window.clearTimeout(disconnectTimerRef.current);
+      disconnectTimerRef.current = null;
     }
     await signOutGoogle();
     setUser(null);
@@ -198,8 +229,18 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const handleClearCloud = async () => {
     if (!confirmClearCloud) {
       setConfirmClearCloud(true);
-      setTimeout(() => setConfirmClearCloud(false), 4000);
+      if (clearCloudTimerRef.current !== null) {
+        window.clearTimeout(clearCloudTimerRef.current);
+      }
+      clearCloudTimerRef.current = window.setTimeout(() => {
+        clearCloudTimerRef.current = null;
+        setConfirmClearCloud(false);
+      }, 4000);
       return;
+    }
+    if (clearCloudTimerRef.current !== null) {
+      window.clearTimeout(clearCloudTimerRef.current);
+      clearCloudTimerRef.current = null;
     }
     setIsSyncing(true);
     try {
@@ -219,7 +260,6 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     if (!isApk) return;
     setBackupBusy(true);
     setBackupMsg(null);
-    setReadyBackup(null);
     try {
       const res = await exportBackupToFolder();
       if (res.cancelled) {
@@ -241,7 +281,6 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     if (isApk) return;
     setBackupBusy(true);
     setBackupMsg(null);
-    setReadyBackup(null);
     try {
       const res = await exportBackupZip();
       setBackupMsg(
@@ -325,29 +364,6 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       setBackupMsg(`Restore error: ${err?.message || 'Could not read folder'}`);
     } finally {
       setBackupBusy(false);
-    }
-  };
-
-  const handleSaveReadyBackup = async () => {
-    if (!readyBackup) return;
-    try {
-      const res = await saveFileToDevice(readyBackup.blob, readyBackup.fileName, 'application/json', true);
-      if (!res.cancelled) {
-        showToast(res.location ? `Saved to ${res.location}` : `Saved ${readyBackup.fileName}`);
-      }
-    } catch (err: any) {
-      showToast(`Save failed: ${err?.message || 'Could not save file'}`);
-    }
-  };
-
-  const handleCopyReadyBackup = async () => {
-    if (!readyBackup) return;
-    try {
-      const text = await readyBackup.blob.text();
-      await navigator.clipboard.writeText(text);
-      showToast('Backup JSON copied to clipboard');
-    } catch {
-      showToast('Clipboard copy failed — use Save / Share instead');
     }
   };
 
@@ -687,30 +703,6 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   : 'bg-amber-500/10 border-amber-500/25 text-amber-200'
               }`}>
                 <div>{backupMsg}</div>
-                {readyBackup && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleSaveReadyBackup}
-                      className="px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 font-bold text-[11px] transition active:scale-95"
-                    >
-                      Choose Folder…
-                    </button>
-                    {readyBackup.blob.size <= 4 * 1024 * 1024 && (
-                      <button
-                        type="button"
-                        onClick={handleCopyReadyBackup}
-                        className={`px-2.5 py-1.5 rounded-lg border font-bold text-[11px] transition active:scale-95 ${
-                          theme.isLight
-                            ? 'bg-white/80 hover:bg-white border-amber-500/40 text-amber-900'
-                            : 'bg-zinc-900 hover:bg-zinc-800 border-amber-500/30 text-amber-200'
-                        }`}
-                      >
-                        Copy JSON
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
             )}
 

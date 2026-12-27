@@ -9,19 +9,32 @@ import {
   validateScenePackManifest,
   validateScenePackGraph,
   matchRomToProfile,
+  inspectDeclarativeSafety,
 } from './profileSchemas.ts';
 import type { DepthPackBundle } from '../renderer/depthTypes.ts';
 import type { Hd2dScenePackBundle } from '../renderer/hd2dTypes.ts';
 import { validateDepthPack } from '../renderer/depthTypes.ts';
 import { validateHd2dScenePack } from '../renderer/hd2dTypes.ts';
 import { computeSha256Hex } from './romIdentity.ts';
-import { idbGet, idbPut, idbDelete, idbGetEntriesByPrefix } from './storage/idb.ts';
+import {
+  idbGet,
+  idbPut,
+  idbDelete,
+  idbGetEntriesByPrefix,
+  idbGetKeysByPrefix,
+} from './storage/idb.ts';
+
+const MAX_BUNDLE_UNCOMPRESSED_BYTES = 128 * 1024 * 1024; // 128 MB hard ceiling for bundle ZIPs
+
+const hasOwn = (obj: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(obj, key);
 
 export interface ProfileStoreBackend {
   get: (key: string) => Promise<any>;
   put: (key: string, val: any) => Promise<any>;
   del: (key: string) => Promise<any>;
   entriesByPrefix: (prefix: string) => Promise<Array<[string, any]>>;
+  keysByPrefix?: (prefix: string) => Promise<string[]>;
 }
 
 export const defaultProfileStore: ProfileStoreBackend = {
@@ -29,6 +42,7 @@ export const defaultProfileStore: ProfileStoreBackend = {
   put: idbPut,
   del: idbDelete,
   entriesByPrefix: idbGetEntriesByPrefix,
+  keysByPrefix: idbGetKeysByPrefix,
 };
 
 export interface InstalledProfileRecord {
@@ -63,7 +77,7 @@ export const scenePackKey = (packId: string) => `scenepack:${packId}`;
 export const assetBlobKey = (sha256: string) => `asset:${sha256.toLowerCase()}`;
 
 export function computeCanonicalManifestSha256(manifest: ScenePackManifest): string {
-  const canonical = JSON.stringify({
+  const payload: Record<string, unknown> = {
     schemaVersion: manifest.schemaVersion,
     packId: manifest.packId,
     gameId: manifest.gameId,
@@ -72,8 +86,11 @@ export function computeCanonicalManifestSha256(manifest: ScenePackManifest): str
     tier: manifest.tier,
     dependsOn: manifest.dependsOn,
     assets: manifest.assets,
-  });
-  return computeSha256Hex(new TextEncoder().encode(canonical));
+  };
+  if (manifest.constraints !== undefined) payload.constraints = manifest.constraints;
+  if (manifest.scenes !== undefined) payload.scenes = manifest.scenes;
+  if (manifest.deprecated !== undefined) payload.deprecated = manifest.deprecated;
+  return computeSha256Hex(new TextEncoder().encode(JSON.stringify(payload)));
 }
 
 async function toBytes(val: unknown): Promise<Uint8Array | null> {
@@ -208,7 +225,9 @@ export async function installScenePack(
   // Verify every asset buffer and SHA-256 BEFORE writing pack record
   const verifiedBlobs = new Map<string, Uint8Array>();
   for (const asset of manifest.assets) {
-    let bytes: Uint8Array | null = suppliedAssets[asset.path] || null;
+    let bytes: Uint8Array | null = hasOwn(suppliedAssets, asset.path)
+      ? suppliedAssets[asset.path] || null
+      : null;
     if (!bytes) {
       // Allow content-addressed cache hit if already stored & hash-verified
       bytes = await toBytes(await store.get(assetBlobKey(asset.sha256)).catch(() => null));
@@ -241,26 +260,42 @@ export async function installScenePack(
     verifiedBlobs.set(asset.sha256, bytes);
   }
 
-  // Persist content-addressed asset blobs
-  for (const [sha, bytes] of verifiedBlobs.entries()) {
-    await store.put(assetBlobKey(sha), bytes);
+  // Persist content-addressed asset blobs, rolling back newly created keys on failure
+  const newlyWrittenAssetKeys: string[] = [];
+  try {
+    for (const [sha, bytes] of verifiedBlobs.entries()) {
+      const aKey = assetBlobKey(sha);
+      const existed = (await store.get(aKey).catch(() => null)) != null;
+      await store.put(aKey, bytes);
+      if (!existed) newlyWrittenAssetKeys.push(aKey);
+    }
+
+    const manifestSha256 = computeCanonicalManifestSha256(manifest);
+    const key = scenePackKey(manifest.packId);
+    const prevRec = (await store.get(key).catch(() => null)) as InstalledScenePackRecord | null;
+
+    const nextRec: InstalledScenePackRecord = {
+      manifest,
+      manifestSha256,
+      enabled: prevRec ? prevRec.enabled : true,
+      installedAt: new Date().toISOString(),
+      previousManifest: prevRec?.manifest || null,
+      previousManifestSha256: prevRec?.manifestSha256 || null,
+    };
+    await store.put(key, nextRec);
+
+    return { ok: true, manifest, manifestSha256, error: null };
+  } catch (err: any) {
+    for (const aKey of newlyWrittenAssetKeys) {
+      await store.del(aKey).catch(() => {});
+    }
+    return {
+      ok: false,
+      manifest: null,
+      manifestSha256: null,
+      error: err?.message || 'Failed to persist scene pack.',
+    };
   }
-
-  const manifestSha256 = computeCanonicalManifestSha256(manifest);
-  const key = scenePackKey(manifest.packId);
-  const prevRec = (await store.get(key).catch(() => null)) as InstalledScenePackRecord | null;
-
-  const nextRec: InstalledScenePackRecord = {
-    manifest,
-    manifestSha256,
-    enabled: prevRec ? prevRec.enabled : true,
-    installedAt: new Date().toISOString(),
-    previousManifest: prevRec?.manifest || null,
-    previousManifestSha256: prevRec?.manifestSha256 || null,
-  };
-  await store.put(key, nextRec);
-
-  return { ok: true, manifest, manifestSha256, error: null };
 }
 
 export async function setScenePackEnabled(
@@ -313,17 +348,29 @@ export async function removeScenePack(
   packId: string,
   store: ProfileStoreBackend = defaultProfileStore
 ): Promise<void> {
+  const installedPacks = await listInstalledScenePacks(store);
+  const dependents = installedPacks
+    .filter((rec) => rec.manifest.packId !== packId && rec.manifest.dependsOn.includes(packId))
+    .map((rec) => rec.manifest.packId);
+  if (dependents.length > 0) {
+    throw new Error(
+      `Cannot remove scene pack "${packId}" because it is required by: ${dependents.join(', ')}.`
+    );
+  }
+
   await store.del(scenePackKey(packId));
 
-  // Garbage-collect unreferenced content-addressed assets
-  const remainingPacks = await listInstalledScenePacks(store);
+  // Garbage-collect unreferenced content-addressed assets without loading blobs into RAM
+  const remainingPacks = installedPacks.filter((rec) => rec.manifest.packId !== packId);
   const referencedHashes = new Set<string>();
   for (const rec of remainingPacks) {
     for (const a of rec.manifest.assets) referencedHashes.add(a.sha256);
     for (const a of rec.previousManifest?.assets || []) referencedHashes.add(a.sha256);
   }
-  const storedAssets = await store.entriesByPrefix('asset:');
-  for (const [k] of storedAssets) {
+  const storedAssetKeys = store.keysByPrefix
+    ? await store.keysByPrefix('asset:')
+    : (await store.entriesByPrefix('asset:')).map(([k]) => k);
+  for (const k of storedAssetKeys) {
     const sha = k.slice('asset:'.length);
     if (!referencedHashes.has(sha)) {
       await store.del(k).catch(() => {});
@@ -344,24 +391,60 @@ export async function installBundleFromZipBytes(
   pack: ScenePackManifest | null;
   error: string | null;
 }> {
+  let totalDeclaredBytes = 0;
+  let limitExceeded = false;
   let unzipped: Record<string, Uint8Array>;
   try {
-    unzipped = unzipSync(zipBytes);
+    unzipped = unzipSync(zipBytes, {
+      filter: (file) => {
+        const clean = file.name.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!clean || clean.endsWith('/') || clean.includes('__MACOSX/')) return false;
+        totalDeclaredBytes += file.originalSize || 0;
+        if (totalDeclaredBytes > MAX_BUNDLE_UNCOMPRESSED_BYTES) {
+          limitExceeded = true;
+          return false;
+        }
+        return true;
+      },
+    });
   } catch (err: any) {
     return { ok: false, profile: null, pack: null, error: `Invalid ZIP archive: ${err?.message || 'corrupt'}` };
   }
 
-  const normalizedFiles: Record<string, Uint8Array> = {};
+  if (limitExceeded) {
+    return {
+      ok: false,
+      profile: null,
+      pack: null,
+      error: `Bundle exceeds maximum uncompressed size limit (${MAX_BUNDLE_UNCOMPRESSED_BYTES} bytes).`,
+    };
+  }
+
+  let totalActualBytes = 0;
+  const normalizedFiles: Record<string, Uint8Array> = Object.create(null);
   for (const [rawPath, data] of Object.entries(unzipped)) {
     const clean = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
     if (!clean || clean.endsWith('/') || clean.includes('__MACOSX/')) continue;
+    totalActualBytes += data.byteLength;
+    if (totalActualBytes > MAX_BUNDLE_UNCOMPRESSED_BYTES) {
+      return {
+        ok: false,
+        profile: null,
+        pack: null,
+        error: `Bundle exceeds maximum uncompressed size limit (${MAX_BUNDLE_UNCOMPRESSED_BYTES} bytes).`,
+      };
+    }
     normalizedFiles[clean] = data;
   }
 
   // Strip optional single top-level directory prefix
   const keys = Object.keys(normalizedFiles);
   let prefix = '';
-  if (!normalizedFiles['manifest.json'] && !normalizedFiles['profile.json'] && keys.length > 0) {
+  if (
+    !hasOwn(normalizedFiles, 'manifest.json') &&
+    !hasOwn(normalizedFiles, 'profile.json') &&
+    keys.length > 0
+  ) {
     const firstSlash = keys[0].indexOf('/');
     if (firstSlash > 0) {
       const candidate = keys[0].slice(0, firstSlash + 1);
@@ -371,19 +454,51 @@ export async function installBundleFromZipBytes(
     }
   }
 
-  const files: Record<string, Uint8Array> = {};
+  const files: Record<string, Uint8Array> = Object.create(null);
   for (const [k, v] of Object.entries(normalizedFiles)) {
     files[prefix ? k.slice(prefix.length) : k] = v;
   }
 
-  let installedPack: ScenePackManifest | null = null;
-  if (files['manifest.json']) {
-    let parsedManifest: unknown;
+  const hasManifest = hasOwn(files, 'manifest.json');
+  const hasProfile = hasOwn(files, 'profile.json');
+  if (!hasManifest && !hasProfile) {
+    return {
+      ok: false,
+      profile: null,
+      pack: null,
+      error: 'Archive must contain profile.json and/or manifest.json.',
+    };
+  }
+
+  // Parse and validate BOTH manifest.json and profile.json BEFORE persisting either
+  let parsedManifest: unknown = null;
+  if (hasManifest) {
     try {
       parsedManifest = JSON.parse(new TextDecoder().decode(files['manifest.json']));
     } catch {
       return { ok: false, profile: null, pack: null, error: 'manifest.json is not valid JSON.' };
     }
+    const vManifest = validateScenePackManifest(parsedManifest);
+    if (!vManifest.ok) {
+      return { ok: false, profile: null, pack: null, error: vManifest.error };
+    }
+  }
+
+  let parsedProfile: unknown = null;
+  if (hasProfile) {
+    try {
+      parsedProfile = JSON.parse(new TextDecoder().decode(files['profile.json']));
+    } catch {
+      return { ok: false, profile: null, pack: null, error: 'profile.json is not valid JSON.' };
+    }
+    const vProfile = validateGameProfileManifest(parsedProfile);
+    if (!vProfile.ok) {
+      return { ok: false, profile: null, pack: null, error: vProfile.error };
+    }
+  }
+
+  let installedPack: ScenePackManifest | null = null;
+  if (hasManifest) {
     const packRes = await installScenePack(parsedManifest, files, store);
     if (!packRes.ok) {
       return { ok: false, profile: null, pack: null, error: packRes.error };
@@ -392,27 +507,12 @@ export async function installBundleFromZipBytes(
   }
 
   let installedProfile: GameProfileManifest | null = null;
-  if (files['profile.json']) {
-    let parsedProfile: unknown;
-    try {
-      parsedProfile = JSON.parse(new TextDecoder().decode(files['profile.json']));
-    } catch {
-      return { ok: false, profile: null, pack: installedPack, error: 'profile.json is not valid JSON.' };
-    }
+  if (hasProfile) {
     const profRes = await installGameProfile(parsedProfile, store);
     if (!profRes.ok) {
       return { ok: false, profile: null, pack: installedPack, error: profRes.error };
     }
     installedProfile = profRes.profile;
-  }
-
-  if (!installedPack && !installedProfile) {
-    return {
-      ok: false,
-      profile: null,
-      pack: null,
-      error: 'Archive must contain profile.json and/or manifest.json.',
-    };
   }
 
   return { ok: true, profile: installedProfile, pack: installedPack, error: null };
@@ -536,6 +636,10 @@ export async function resolveRuntimeEnhancementForRom(
           throw new Error('Missing verified JSON geometry asset in HD-2D pack.');
         }
         const geomJson = JSON.parse(new TextDecoder().decode(geomAsset.bytes));
+        const geomSafetyErr = inspectDeclarativeSafety(geomJson);
+        if (geomSafetyErr) {
+          throw new Error(`Unsafe geometry JSON in HD-2D pack: ${geomSafetyErr}`);
+        }
         const matAsset = sceneDesc?.materialAssetId
           ? await verifyAssetBytes(packRec.manifest, sceneDesc.materialAssetId, true)
           : await verifyAssetBytes(packRec.manifest, 'material', false);

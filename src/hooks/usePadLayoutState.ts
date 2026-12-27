@@ -35,15 +35,69 @@ export function usePadLayoutState(currentSystemKey: string) {
   const [customizing, setCustomizing] = useState(false);
   const [selectedPad, setSelectedPad] = useState<PadGroupId>('dpad');
 
-  useEffect(() => {
-    if (loadedSystemRef.current !== currentSystemKey) return;
-    savePadLayout(false, slotPortrait, padLayoutPortrait, currentSystemKey);
-  }, [slotPortrait, padLayoutPortrait, currentSystemKey]);
+  const portraitSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const landscapeSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPortraitRef = useRef<{ slot: LayoutSlot; layout: PadLayout; systemKey: string } | null>(null);
+  const pendingLandscapeRef = useRef<{ slot: LayoutSlot; layout: PadLayout; systemKey: string } | null>(null);
+
+  const flushPortraitSave = useCallback(() => {
+    if (portraitSaveTimerRef.current) {
+      clearTimeout(portraitSaveTimerRef.current);
+      portraitSaveTimerRef.current = null;
+    }
+    if (pendingPortraitRef.current) {
+      const { slot, layout, systemKey } = pendingPortraitRef.current;
+      pendingPortraitRef.current = null;
+      savePadLayout(false, slot, layout, systemKey);
+    }
+  }, []);
+
+  const flushLandscapeSave = useCallback(() => {
+    if (landscapeSaveTimerRef.current) {
+      clearTimeout(landscapeSaveTimerRef.current);
+      landscapeSaveTimerRef.current = null;
+    }
+    if (pendingLandscapeRef.current) {
+      const { slot, layout, systemKey } = pendingLandscapeRef.current;
+      pendingLandscapeRef.current = null;
+      savePadLayout(true, slot, layout, systemKey);
+    }
+  }, []);
 
   useEffect(() => {
     if (loadedSystemRef.current !== currentSystemKey) return;
-    savePadLayout(true, slotLandscape, padLayoutLandscape, currentSystemKey);
-  }, [slotLandscape, padLayoutLandscape, currentSystemKey]);
+    if (
+      pendingPortraitRef.current &&
+      (pendingPortraitRef.current.systemKey !== currentSystemKey ||
+        pendingPortraitRef.current.slot !== slotPortrait)
+    ) {
+      flushPortraitSave();
+    }
+    pendingPortraitRef.current = { slot: slotPortrait, layout: padLayoutPortrait, systemKey: currentSystemKey };
+    if (portraitSaveTimerRef.current) clearTimeout(portraitSaveTimerRef.current);
+    portraitSaveTimerRef.current = setTimeout(flushPortraitSave, 250);
+  }, [slotPortrait, padLayoutPortrait, currentSystemKey, flushPortraitSave]);
+
+  useEffect(() => {
+    if (loadedSystemRef.current !== currentSystemKey) return;
+    if (
+      pendingLandscapeRef.current &&
+      (pendingLandscapeRef.current.systemKey !== currentSystemKey ||
+        pendingLandscapeRef.current.slot !== slotLandscape)
+    ) {
+      flushLandscapeSave();
+    }
+    pendingLandscapeRef.current = { slot: slotLandscape, layout: padLayoutLandscape, systemKey: currentSystemKey };
+    if (landscapeSaveTimerRef.current) clearTimeout(landscapeSaveTimerRef.current);
+    landscapeSaveTimerRef.current = setTimeout(flushLandscapeSave, 250);
+  }, [slotLandscape, padLayoutLandscape, currentSystemKey, flushLandscapeSave]);
+
+  useEffect(() => {
+    return () => {
+      flushPortraitSave();
+      flushLandscapeSave();
+    };
+  }, [flushPortraitSave, flushLandscapeSave]);
 
   useEffect(() => {
     const handleLayoutUpdate = () => {

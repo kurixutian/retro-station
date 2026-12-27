@@ -4,24 +4,7 @@ import vm from 'node:vm';
 import fs from 'node:fs';
 import path from 'node:path';
 
-function sanitizeLibretroTitle(title) {
-  return title.replace(/[&*\/:\`<>?\\|"]/g, '_').trim();
-}
-
-function formatGameTitle(rawTitle) {
-  if (!rawTitle) return '';
-  let title = rawTitle
-    .replace(/\.[a-zA-Z0-9]+$/, '')
-    .replace(/\([^)]*\)/g, '')
-    .replace(/\[[^\]]*\]/g, '')
-    .replace(/[_-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (/, The$/i.test(title)) {
-    title = `The ${title.replace(/, The$/i, '').trim()}`;
-  }
-  return title || rawTitle;
-}
+import { formatGameTitle, sanitizeLibretroTitle } from '../src/constants/cores.ts';
 
 test('formatGameTitle strips tags, brackets and inverts "The"', () => {
   assert.equal(formatGameTitle('Pokemon - Emerald Version (USA, Europe) [!].gba'), 'Pokemon Emerald Version');
@@ -102,6 +85,18 @@ test('NDS player uses desmume2015, disables rewind/preserveDrawingBuffer, and by
   assert.match(html, /nds-bypass/);
   assert.ok(!/_fboA/.test(html), 'NDS must bypass Tier 1-3 HD-2D FBOs');
   assert.ok(!/preserveDrawingBuffer=true/.test(html), 'NDS must not force preserveDrawingBuffer=true');
+});
+
+test('buildPlayerHtml escapes dangerous HTML/script characters in title', async () => {
+  const { buildPlayerHtml } = await import('../src/services/emulator/playerBridge.ts');
+  const html = buildPlayerHtml('gba', 'rom.gba', 'Evil </script><img src=x onerror=alert(1)>');
+  assert.ok(!html.includes('</script><img'), 'title must not break out of <script>');
+  assert.match(html, /\\u003c\/script>/, '< must be escaped as \\u003c in serialized script string');
+  assert.match(html, /\\u003cimg src=x onerror=alert\(1\)>/);
+
+  const match = html.match(/<div id="game"><\/div><script>([\s\S]*?)<\/script><script src=/);
+  assert.ok(match, 'inline player script block should exist');
+  assert.doesNotThrow(() => new vm.Script(match[1]), 'inline player script must stay valid JS with hostile title');
 });
 
 test('coreRatio returns 16/9 for NDS landscape hybrid and 2/3 for portrait, leaving GBA untouched', async () => {

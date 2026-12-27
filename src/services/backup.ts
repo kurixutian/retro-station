@@ -7,7 +7,12 @@
 
 import { gzipSync, gunzipSync, Zip, ZipPassThrough, Unzip, UnzipPassThrough, UnzipInflate } from 'fflate';
 import { idbGet, idbGetAllKeys, idbPut } from './storage/idb';
-import { saveFileToDevice } from './storage/saveSlots';
+import { triggerBrowserDownload } from './storage/saveSlots';
+import {
+  collectSettingsSnapshot,
+  applySettingsSnapshot,
+  SETTINGS_SYNC_KEY,
+} from './cloud/settingsSync';
 import {
   isNativeBackupFolderSupported,
   pickNativeBackupFolder,
@@ -222,38 +227,6 @@ export function buildBackupBlob(backup: BackupFile): Blob {
   return new Blob(parts, { type: 'application/json' });
 }
 
-export function triggerBlobDownload(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  link.rel = 'noopener';
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
-
-export async function exportBackupFile(
-  backup: BackupFile,
-  chooseLocation = false
-): Promise<{ fileName: string; blob: Blob; nativeLocation?: string; cancelled?: boolean }> {
-  const fileName = getBackupFileName(backup);
-  const blob = buildBackupBlob(backup);
-  const res = await saveFileToDevice(blob, fileName, 'application/json', chooseLocation);
-  return {
-    fileName,
-    blob,
-    nativeLocation: res.saved ? res.location : undefined,
-    cancelled: res.cancelled,
-  };
-}
-
-export function downloadBackup(backup: BackupFile): void {
-  triggerBlobDownload(buildBackupBlob(backup), getBackupFileName(backup));
-}
-
 export interface ImportResult {
   ok: boolean;
   error?: string;
@@ -360,40 +333,54 @@ export async function importBackupFile(raw: string): Promise<ImportResult> {
 
   // Per-item values
   const items = backup.items || {};
+  const writeErrors: string[] = [];
   for (const [key, stored] of Object.entries(items)) {
     if (typeof stored !== 'string') continue;
     if (key.startsWith('rom:')) {
       const gameId = key.slice('rom:'.length);
       if (!gameId) continue;
+      let bytes: Uint8Array | null = null;
       try {
-        const bytes = base64ToUint8(stored);
-        if (bytes && bytes.length > 0) {
-          const meta = mergedRetro.find((g) => g && String(g.id) === gameId);
-          const fileName = (meta?.fileName && String(meta.fileName)) || `${gameId}.rom`;
-          const file = new File([bytes as unknown as BlobPart], fileName, {
-            type: 'application/octet-stream',
-          });
-          await idbPut(gameId, file).catch(() => {});
+        bytes = base64ToUint8(stored);
+      } catch (e) {}
+      if (bytes && bytes.length > 0) {
+        const meta = mergedRetro.find((g) => g && String(g.id) === gameId);
+        const fileName = (meta?.fileName && String(meta.fileName)) || `${gameId}.rom`;
+        const file = new File([bytes as unknown as BlobPart], fileName, {
+          type: 'application/octet-stream',
+        });
+        try {
+          await idbPut(gameId, file);
           appliedItems++;
           updatedKeys.push(key);
+        } catch (err: any) {
+          writeErrors.push(`${key}: ${err?.message || 'write failed'}`);
         }
-      } catch (e) {}
+      }
       continue;
     }
     if (!(key.startsWith('state:') || key.startsWith('srm:') || key.startsWith('rtc:') || key.startsWith('cover:'))) continue;
     const value = decodeItemValue(key, stored);
     if (value == null) continue;
-    await idbPut(key, value).catch(() => {});
-    appliedItems++;
-    updatedKeys.push(key);
+    try {
+      await idbPut(key, value);
+      appliedItems++;
+      updatedKeys.push(key);
+    } catch (err: any) {
+      writeErrors.push(`${key}: ${err?.message || 'write failed'}`);
+    }
   }
 
   // IDB library mirror
   const idbLib = await idbGet('library_games').catch(() => []);
   const mergedLibRaw = mergeLists(Array.isArray(idbLib) ? idbLib : [], backupLib);
   const mergedLib = mergedLibRaw.filter((g) => g && g.real && g.id !== 'pokemon_gold');
-  await idbPut('library_games', mergedLib).catch(() => {});
-  updatedKeys.push('library_games');
+  try {
+    await idbPut('library_games', mergedLib);
+    updatedKeys.push('library_games');
+  } catch (err: any) {
+    writeErrors.push(`library_games: ${err?.message || 'write failed'}`);
+  }
 
   try {
     localStorage.setItem(BACKUP_ITEMS_KEY, String(createdAt));
@@ -403,11 +390,22 @@ export async function importBackupFile(raw: string): Promise<ImportResult> {
   for (const g of backupListsForSync(mergedRetro, mergedLib, backup.lists?.retro_deleted_games)) {
     await markLocalSaveModified(g);
   }
-  for (const key of Object.keys(items)) {
-    await markLocalSaveModified(key).catch(() => {});
+  for (const key of updatedKeys) {
+    if (key.startsWith('state:') || key.startsWith('srm:') || key.startsWith('rtc:') || key.startsWith('cover:') || key.startsWith('rom:')) {
+      await markLocalSaveModified(key).catch(() => {});
+    }
   }
 
   notifyBackupApplied(updatedKeys);
+
+  if (writeErrors.length > 0) {
+    return {
+      ok: false,
+      error: `Failed to write ${writeErrors.length} item(s): ${writeErrors[0]}`,
+      appliedItems,
+      appliedListItemCount: mergedRetro.length,
+    };
+  }
 
   return {
     ok: true,
@@ -453,7 +451,8 @@ export interface BackupArchiveManifest {
 }
 
 function sanitizeArchiveFileName(raw: string, used: Set<string>): string {
-  const base = raw.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^_+/, '') || 'file';
+  const cleaned = raw.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^[._]+/, '');
+  const base = cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : 'file';
   let candidate = base;
   let n = 1;
   while (used.has(candidate)) {
@@ -463,42 +462,6 @@ function sanitizeArchiveFileName(raw: string, used: Set<string>): string {
   }
   used.add(candidate);
   return candidate;
-}
-
-function collectSettingsSnapshot(): Record<string, string> {
-  const out: Record<string, string> = {};
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!k || !k.startsWith('retro_')) continue;
-      if (
-        k === 'retro_games' ||
-        k === 'retro_deleted_games' ||
-        k === BACKUP_ITEMS_KEY ||
-        k.includes('token') ||
-        k.includes('oauth')
-      ) {
-        continue;
-      }
-      const v = localStorage.getItem(k);
-      if (v !== null) out[k] = v;
-    }
-  } catch {}
-  return out;
-}
-
-function restoreSettingsSnapshot(settings?: Record<string, string>): string[] {
-  const keys: string[] = [];
-  if (!settings || typeof settings !== 'object') return keys;
-  try {
-    for (const [k, v] of Object.entries(settings)) {
-      if (typeof k === 'string' && typeof v === 'string' && k.startsWith('retro_')) {
-        localStorage.setItem(k, v);
-        keys.push(k);
-      }
-    }
-  } catch {}
-  return keys;
 }
 
 function encodeStateObjectToBytes(val: any): Uint8Array {
@@ -664,7 +627,7 @@ export async function buildBackupZipBlob(): Promise<{ blob: Blob; fileName: stri
   const zip = new Zip((err, chunk) => {
     if (err) throw err;
     if (chunk && chunk.length > 0) {
-      zipParts.push(new Uint8Array(chunk) as unknown as BlobPart);
+      zipParts.push(new Blob([chunk as unknown as BlobPart]));
     }
   });
 
@@ -725,7 +688,7 @@ export async function buildBackupZipBlob(): Promise<{ blob: Blob; fileName: stri
 
 export async function exportBackupZip(): Promise<{ fileName: string; romCount: number; saveCount: number }> {
   const { blob, fileName, romCount, saveCount } = await buildBackupZipBlob();
-  triggerBlobDownload(blob, fileName);
+  triggerBrowserDownload(blob, fileName);
   return { fileName, romCount, saveCount };
 }
 
@@ -790,6 +753,44 @@ export async function exportBackupToFolder(): Promise<{
   };
 }
 
+function parseAndValidateArchiveManifest(
+  raw: string
+): { manifest: BackupArchiveManifest; error?: undefined } | { manifest?: undefined; error: string } {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e: any) {
+    return { error: `Invalid archive manifest JSON: ${e?.message || 'parse failed'}` };
+  }
+  if (!parsed || parsed.app !== 'retro-station' || parsed.kind !== 'retro-station-archive') {
+    return { error: 'Not a RetroStation archive manifest' };
+  }
+  const version = Number(parsed.version);
+  if (!Number.isFinite(version) || version > ARCHIVE_VERSION) {
+    return { error: `Archive version ${parsed.version} is newer than this app` };
+  }
+  return { manifest: parsed as BackupArchiveManifest };
+}
+
+function isValidRomGameId(id: unknown): id is string {
+  return (
+    typeof id === 'string' &&
+    id.length > 0 &&
+    !id.includes(':') &&
+    id !== 'library_games' &&
+    id !== 'retro_games'
+  );
+}
+
+function isValidSaveKeyForKind(key: unknown, kind: unknown): key is string {
+  return (
+    typeof key === 'string' &&
+    (kind === 'srm' || kind === 'rtc' || kind === 'state') &&
+    key.startsWith(`${kind}:`) &&
+    key.length > kind.length + 1
+  );
+}
+
 async function applyManifestAndFinalize(
   manifest: BackupArchiveManifest,
   appliedKeys: string[],
@@ -797,6 +798,10 @@ async function applyManifestAndFinalize(
 ): Promise<ImportResult> {
   if (!manifest || manifest.app !== 'retro-station' || manifest.kind !== 'retro-station-archive') {
     return { ok: false, error: 'Not a RetroStation archive manifest', appliedItems: 0, appliedListItemCount: 0 };
+  }
+  const version = Number(manifest.version);
+  if (!Number.isFinite(version) || version > ARCHIVE_VERSION) {
+    return { ok: false, error: `Archive version ${manifest.version} is newer than this app`, appliedItems: 0, appliedListItemCount: 0 };
   }
 
   let createdAt = Number(manifest.createdAt) || Date.now();
@@ -825,23 +830,33 @@ async function applyManifestAndFinalize(
     appliedKeys.push('retro_deleted_games');
   }
 
+  const writeErrors: string[] = [];
   for (const [k, v] of Object.entries(manifest.covers || {})) {
     if (typeof v === 'string' && k.startsWith('cover:')) {
-      await idbPut(k, v).catch(() => {});
-      appliedItems++;
-      appliedKeys.push(k);
+      try {
+        await idbPut(k, v);
+        appliedItems++;
+        appliedKeys.push(k);
+      } catch (err: any) {
+        writeErrors.push(`${k}: ${err?.message || 'write failed'}`);
+      }
     }
   }
 
-  const settingsKeys = restoreSettingsSnapshot(manifest.settings);
-  appliedKeys.push(...settingsKeys);
+  if (applySettingsSnapshot(manifest.settings)) {
+    appliedKeys.push(SETTINGS_SYNC_KEY);
+  }
 
   const idbLib = await idbGet('library_games').catch(() => []);
   const backupLib = Array.isArray(manifest.lists?.library_games) ? manifest.lists.library_games : [];
   const mergedLibRaw = mergeLists(Array.isArray(idbLib) ? idbLib : [], backupLib);
   const mergedLib = mergedLibRaw.filter((g) => g && g.real && g.id !== 'pokemon_gold');
-  await idbPut('library_games', mergedLib).catch(() => {});
-  appliedKeys.push('library_games');
+  try {
+    await idbPut('library_games', mergedLib);
+    appliedKeys.push('library_games');
+  } catch (err: any) {
+    writeErrors.push(`library_games: ${err?.message || 'write failed'}`);
+  }
 
   try {
     localStorage.setItem(BACKUP_ITEMS_KEY, String(createdAt));
@@ -857,6 +872,14 @@ async function applyManifestAndFinalize(
   }
 
   notifyBackupApplied(appliedKeys);
+  if (writeErrors.length > 0) {
+    return {
+      ok: false,
+      error: `Failed to write ${writeErrors.length} item(s): ${writeErrors[0]}`,
+      appliedItems,
+      appliedListItemCount: mergedRetro.length,
+    };
+  }
   return {
     ok: true,
     appliedItems,
@@ -871,7 +894,7 @@ async function flushArchiveFileEntry(
   appliedKeys: string[]
 ): Promise<boolean> {
   const romMeta = manifest.roms?.[path];
-  if (romMeta?.gameId) {
+  if (romMeta && isValidRomGameId(romMeta.gameId)) {
     const file = new File([blob], romMeta.fileName || `${romMeta.gameId}.rom`, {
       type: 'application/octet-stream',
     });
@@ -881,7 +904,7 @@ async function flushArchiveFileEntry(
   }
 
   const saveMeta = manifest.saves?.[path];
-  if (saveMeta?.key) {
+  if (saveMeta && isValidSaveKeyForKind(saveMeta.key, saveMeta.kind)) {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (saveMeta.kind === 'srm' || saveMeta.kind === 'rtc') {
       await idbPut(saveMeta.key, bytes);
@@ -913,30 +936,47 @@ export async function importBackupArchiveOrJson(file: Blob): Promise<ImportResul
   }
 
   let manifest: BackupArchiveManifest | null = null;
+  let manifestError: string | null = null;
   const appliedKeys: string[] = [];
   let appliedItems = 0;
   const deferredEntries: Array<{ path: string; blob: Blob }> = [];
   let writeQueue: Promise<void> = Promise.resolve();
+  let zipError: unknown = null;
+  let rejectZip!: (err: unknown) => void;
+  const zipFailed = new Promise<never>((_, rej) => {
+    rejectZip = rej;
+  });
+  zipFailed.catch(() => {});
 
   const unzipper = new Unzip((entry) => {
     const entryPath = entry.name;
     const chunks: BlobPart[] = [];
     entry.ondata = (err, data, final) => {
-      if (err) return;
+      if (err) {
+        if (!zipError) zipError = err;
+        rejectZip(err);
+        return;
+      }
+      if (manifestError || zipError) return;
       if (data && data.length > 0) {
-        chunks.push(new Uint8Array(data) as unknown as BlobPart);
+        chunks.push(new Blob([data as unknown as BlobPart]));
       }
       if (final) {
         const entryBlob = new Blob(chunks, { type: 'application/octet-stream' });
         chunks.length = 0;
         writeQueue = writeQueue.then(async () => {
+          if (manifestError || zipError) return;
           if (entryPath === 'manifest.json') {
-            manifest = JSON.parse(await entryBlob.text());
-            if (manifest) {
-              for (const pending of deferredEntries.splice(0)) {
-                if (await flushArchiveFileEntry(pending.path, pending.blob, manifest, appliedKeys)) {
-                  appliedItems++;
-                }
+            const parsed = parseAndValidateArchiveManifest(await entryBlob.text());
+            if (parsed.error) {
+              manifestError = parsed.error;
+              deferredEntries.length = 0;
+              return;
+            }
+            manifest = parsed.manifest!;
+            for (const pending of deferredEntries.splice(0)) {
+              if (await flushArchiveFileEntry(pending.path, pending.blob, manifest, appliedKeys)) {
+                appliedItems++;
               }
             }
           } else if (manifest) {
@@ -954,15 +994,35 @@ export async function importBackupArchiveOrJson(file: Blob): Promise<ImportResul
   unzipper.register(UnzipPassThrough);
   unzipper.register(UnzipInflate);
 
-  // Stream archive in 4 MB slices so 1 GB+ archives never OOM Android WebView
-  for (let off = 0; off < file.size; off += ZIP_STREAM_CHUNK_BYTES) {
-    const end = Math.min(file.size, off + ZIP_STREAM_CHUNK_BYTES);
-    const slice = new Uint8Array(await file.slice(off, end).arrayBuffer());
-    unzipper.push(slice, end >= file.size);
-    await writeQueue;
+  try {
+    // Stream archive in 4 MB slices so 1 GB+ archives never OOM Android WebView
+    for (let off = 0; off < file.size; off += ZIP_STREAM_CHUNK_BYTES) {
+      if (zipError) throw zipError;
+      if (manifestError) {
+        return { ok: false, error: manifestError, appliedItems: 0, appliedListItemCount: 0 };
+      }
+      const end = Math.min(file.size, off + ZIP_STREAM_CHUNK_BYTES);
+      const slice = new Uint8Array(await file.slice(off, end).arrayBuffer());
+      unzipper.push(slice, end >= file.size);
+      await Promise.race([writeQueue, zipFailed]);
+      if (zipError) throw zipError;
+      if (manifestError) {
+        return { ok: false, error: manifestError, appliedItems: 0, appliedListItemCount: 0 };
+      }
+    }
+    await Promise.race([writeQueue, zipFailed]);
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Corrupt ZIP archive',
+      appliedItems,
+      appliedListItemCount: 0,
+    };
   }
-  await writeQueue;
 
+  if (manifestError) {
+    return { ok: false, error: manifestError, appliedItems: 0, appliedListItemCount: 0 };
+  }
   if (!manifest) {
     return { ok: false, error: 'Archive missing manifest.json', appliedItems: 0, appliedListItemCount: 0 };
   }
@@ -985,7 +1045,11 @@ export async function importBackupFromNativeFolder(): Promise<ImportResult & { c
   }
 
   const manifestBlob = await readBlobFromNativeFolder(manifestEntry.docUri, 'application/json');
-  const manifest: BackupArchiveManifest = JSON.parse(await manifestBlob.text());
+  const parsed = parseAndValidateArchiveManifest(await manifestBlob.text());
+  if (parsed.error) {
+    return { ok: false, error: parsed.error, appliedItems: 0, appliedListItemCount: 0 };
+  }
+  const manifest = parsed.manifest!;
 
   const appliedKeys: string[] = [];
   let appliedItems = 0;
@@ -1024,7 +1088,12 @@ export async function importBackupFromBrowserFiles(
     return { ok: false, error: 'Selected folder does not contain manifest.json', appliedItems: 0, appliedListItemCount: 0 };
   }
 
-  const manifest: BackupArchiveManifest = JSON.parse(await manifestItem.file.text());
+  const parsed = parseAndValidateArchiveManifest(await manifestItem.file.text());
+  if (parsed.error) {
+    return { ok: false, error: parsed.error, appliedItems: 0, appliedListItemCount: 0 };
+  }
+  const manifest = parsed.manifest!;
+
   const appliedKeys: string[] = [];
   let appliedItems = 0;
   for (const entry of normalized) {

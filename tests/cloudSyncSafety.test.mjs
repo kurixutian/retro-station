@@ -33,6 +33,19 @@ test('pullKeys checks IndexedDB key presence so missing local items are re-pulle
   );
 });
 
+test('recordDeletedItem exists and explicit deleted === true guards push deletions', () => {
+  assert.match(
+    cloudSyncSrc,
+    /export function recordDeletedItem\(key:\s*string\):\s*void/,
+    'cloudSync must export recordDeletedItem for explicit user-initiated deletions'
+  );
+  assert.match(
+    cloudSyncSrc,
+    /if\s*\(\s*localVal\s*==\s*null\s*&&\s*localMeta\?\.deleted\s*===\s*true\s*\)/,
+    'Push deletions must require explicit localMeta?.deleted === true'
+  );
+});
+
 test('App.tsx guards library_games IDB backup against empty first-mount overwrite', () => {
   assert.match(
     appSrc,

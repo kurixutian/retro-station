@@ -1,6 +1,6 @@
-import { computeCrc32, formatCrc32Hex } from './bpsPatcher.ts';
+import { computeCrc32, formatCrc32Hex } from './patchCommon.ts';
 
-export type RomPlatform = 'gb' | 'gbc' | 'gba';
+export type RomPlatform = 'gb' | 'gbc' | 'gba' | 'nds';
 
 export interface RomHeaderInfo {
   platform: RomPlatform;
@@ -168,6 +168,36 @@ export function computeSha256Hex(bytes: Uint8Array): string {
   return new Sha256Hasher().update(bytes).digestHex();
 }
 
+export async function computeSha256HexAsync(
+  bytes: Uint8Array,
+  chunkSize = 1024 * 1024
+): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle && typeof subtle.digest === 'function') {
+    const view: Uint8Array<ArrayBuffer> =
+      typeof SharedArrayBuffer !== 'undefined' && bytes.buffer instanceof SharedArrayBuffer
+        ? new Uint8Array(bytes)
+        : (bytes as Uint8Array<ArrayBuffer>);
+    const digest = await subtle.digest('SHA-256', view);
+    const out = new Uint8Array(digest);
+    let hex = '';
+    for (let i = 0; i < out.length; i++) {
+      hex += out[i].toString(16).padStart(2, '0');
+    }
+    return hex;
+  }
+
+  const hasher = new Sha256Hasher();
+  const step = Math.max(65536, chunkSize);
+  for (let offset = 0; offset < bytes.length; offset += step) {
+    hasher.update(bytes.subarray(offset, Math.min(bytes.length, offset + step)));
+    if (offset + step < bytes.length) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
+  }
+  return hasher.digestHex();
+}
+
 export async function computeSha256FromBlob(
   blob: Blob,
   chunkSize = 1024 * 1024
@@ -198,11 +228,57 @@ function readPrintableAscii(bytes: Uint8Array, start: number, endExclusive: numb
 
 const GBA_RTC_PREFIXES = new Set(['AXV', 'AXP', 'BPE', 'U3I', 'U32', 'U33', 'BKA', 'BR4']);
 
+function hasGbaSiiRtcSignature(bytes: Uint8Array): boolean {
+  // ASCII "SIIRTC_V"
+  const end = bytes.length - 8;
+  for (let i = 0; i <= end; i++) {
+    if (
+      bytes[i] === 0x53 &&
+      bytes[i + 1] === 0x49 &&
+      bytes[i + 2] === 0x49 &&
+      bytes[i + 3] === 0x52 &&
+      bytes[i + 4] === 0x54 &&
+      bytes[i + 5] === 0x43 &&
+      bytes[i + 6] === 0x5f &&
+      bytes[i + 7] === 0x56
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function parseRomHeader(
   bytes: Uint8Array,
   platformHint?: string
 ): RomHeaderInfo {
   const hint = String(platformHint || '').toLowerCase();
+  const isNdsHint =
+    hint === 'nds' || hint === 'melonds' || hint === 'desmume' || hint === 'desmume2015';
+  const hasNdsLogoChecksum =
+    bytes.length >= 0x200 &&
+    bytes[0x15c] === 0x56 &&
+    bytes[0x15d] === 0xcf &&
+    (bytes[0x012] === 0x00 || bytes[0x012] === 0x02 || bytes[0x012] === 0x03);
+
+  if (isNdsHint || (!hint && hasNdsLogoChecksum)) {
+    const headerTitle = bytes.length >= 0x00c ? readPrintableAscii(bytes, 0x000, 0x00c) : '';
+    const rawCode = bytes.length >= 0x010 ? readPrintableAscii(bytes, 0x00c, 0x010) : '';
+    const gameCode = /^[A-Z0-9]{4}$/.test(rawCode) ? rawCode : null;
+    const rawMaker = bytes.length >= 0x012 ? readPrintableAscii(bytes, 0x010, 0x012) : '';
+    const makerCode = /^[A-Z0-9]{2}$/.test(rawMaker) ? rawMaker : null;
+    const revision = bytes.length > 0x01e ? bytes[0x01e] : 0;
+    return {
+      platform: 'nds',
+      headerTitle,
+      gameCode,
+      makerCode,
+      revision,
+      revisionLabel: `1.${revision}`,
+      hasRtc: true,
+    };
+  }
+
   const isGbaHint = hint === 'gba' || hint === 'mgba';
   const hasGbaFixedByte = bytes.length >= 0xc0 && bytes[0xb2] === 0x96;
 
@@ -213,7 +289,9 @@ export function parseRomHeader(
     const rawMaker = bytes.length >= 0xb2 ? readPrintableAscii(bytes, 0xb0, 0xb2) : '';
     const makerCode = /^[A-Z0-9]{2}$/.test(rawMaker) ? rawMaker : null;
     const revision = bytes.length > 0xbc ? bytes[0xbc] : 0;
-    const hasRtc = Boolean(gameCode && GBA_RTC_PREFIXES.has(gameCode.slice(0, 3)));
+    const hasRtc =
+      Boolean(gameCode && GBA_RTC_PREFIXES.has(gameCode.slice(0, 3))) ||
+      hasGbaSiiRtcSignature(bytes);
     return {
       platform: 'gba',
       headerTitle,
@@ -260,6 +338,19 @@ export function identifyRomBytes(
     ...header,
     fileSize: bytes.byteLength,
     sha256: computeSha256Hex(bytes),
+    crc32: formatCrc32Hex(computeCrc32(bytes)),
+  };
+}
+
+export async function identifyRomBytesAsync(
+  bytes: Uint8Array,
+  platformHint?: string
+): Promise<RomIdentity> {
+  const header = parseRomHeader(bytes, platformHint);
+  return {
+    ...header,
+    fileSize: bytes.byteLength,
+    sha256: await computeSha256HexAsync(bytes),
     crc32: formatCrc32Hex(computeCrc32(bytes)),
   };
 }

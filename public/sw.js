@@ -1,4 +1,4 @@
-const CACHE_NAME = 'retro-station-v21';
+const CACHE_NAME = 'retro-station-v22';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,10 @@ const PRECACHE_ASSETS = [
   './icon-192.png',
   './icon-512.png',
   './icon-maskable-512.png',
+  './unrar.wasm',
+  './melonds/pilas-melonds-core.js',
+  './melonds/pilas-melonds-core.wasm',
+  './melonds/audio-worklet.js',
   'https://cdn.emulatorjs.org/stable/data/loader.js',
   'https://cdn.emulatorjs.org/stable/data/emulator.min.js',
   'https://cdn.emulatorjs.org/stable/data/emulator.min.css'
@@ -35,7 +39,7 @@ self.addEventListener('install', (event) => {
         Promise.allSettled(
           PRECACHE_ASSETS.map((url) =>
             fetch(url, { mode: url.startsWith('http') ? 'cors' : 'same-origin', cache: 'reload' })
-              .then((res) => (res && res.ok ? cache.put(url, res) : null))
+              .then((res) => (res && res.ok && res.status === 200 ? cache.put(url, res) : null))
               .catch(() => {})
           )
         )
@@ -69,18 +73,27 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never intercept Cloud Sync API calls in the Service Worker
-  if (reqUrl.pathname.startsWith('/api/') || reqUrl.hostname.includes('workers.dev')) {
+  // Never intercept authenticated, range, Cloud Sync, Google OAuth/Drive, or GitHub API requests
+  if (
+    event.request.headers.has('authorization') ||
+    event.request.headers.has('range') ||
+    reqUrl.pathname.startsWith('/api/') ||
+    reqUrl.hostname.includes('workers.dev') ||
+    reqUrl.hostname.includes('googleapis.com') ||
+    reqUrl.hostname.includes('accounts.google.com') ||
+    reqUrl.hostname.includes('oauth2.googleapis.com') ||
+    reqUrl.hostname.includes('api.github.com')
+  ) {
     return;
   }
 
   // 1. Navigation requests (HTML pages): NETWORK-FIRST strategy
   if (event.request.mode === 'navigate') {
-    const ua = event.request.headers.get('user-agent') || '';
+    const ua = (self.navigator && self.navigator.userAgent) || '';
     event.respondWith(
       fetch(event.request, { cache: 'no-cache' })
         .then((networkRes) => {
-          if (networkRes && networkRes.status === 200) {
+          if (networkRes && networkRes.ok && networkRes.status === 200) {
             const clone = networkRes.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
@@ -90,7 +103,11 @@ self.addEventListener('fetch', (event) => {
           return caches
             .match('./index.html')
             .then((cached) => cached || caches.match('./'))
-            .then((fallback) => (fallback ? withIsolationHeaders(fallback, ua) : fallback));
+            .then((fallback) =>
+              fallback
+                ? withIsolationHeaders(fallback, ua)
+                : new Response('Offline', { status: 503, statusText: 'Offline' })
+            );
         })
     );
     return;
@@ -105,16 +122,13 @@ self.addEventListener('fetch', (event) => {
           if (cached) return cached;
           return fetch(event.request)
             .then((networkRes) => {
-              if (
-                networkRes &&
-                (networkRes.status === 200 || networkRes.type === 'opaque')
-              ) {
+              if (networkRes && networkRes.ok && networkRes.status === 200) {
                 const clone = networkRes.clone();
                 caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
               }
               return networkRes;
             })
-            .catch(() => cached);
+            .catch(() => cached || new Response('Offline', { status: 503, statusText: 'Offline' }));
         })
       );
       return;
@@ -123,16 +137,17 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(event.request, { cache: 'no-cache' })
         .then((networkRes) => {
-          if (
-            networkRes &&
-            (networkRes.status === 200 || networkRes.type === 'opaque')
-          ) {
+          if (networkRes && networkRes.ok && networkRes.status === 200) {
             const clone = networkRes.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
           return networkRes;
         })
-        .catch(() => caches.match(event.request, { ignoreVary: true }))
+        .catch(() =>
+          caches
+            .match(event.request, { ignoreVary: true })
+            .then((cached) => cached || new Response('Offline', { status: 503, statusText: 'Offline' }))
+        )
     );
     return;
   }
@@ -144,15 +159,16 @@ self.addEventListener('fetch', (event) => {
         .then((networkRes) => {
           if (
             networkRes &&
-            (networkRes.status === 200 || networkRes.type === 'opaque') &&
-            (networkRes.type === 'basic' || networkRes.type === 'cors' || networkRes.type === 'opaque')
+            networkRes.ok &&
+            networkRes.status === 200 &&
+            (networkRes.type === 'basic' || networkRes.type === 'cors')
           ) {
             const clone = networkRes.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
           return networkRes;
         })
-        .catch(() => null);
+        .catch(() => new Response('Offline', { status: 503, statusText: 'Offline' }));
 
       return cached || fetchPromise;
     })

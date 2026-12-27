@@ -10,7 +10,7 @@ interface MissingRomModalProps {
   onClose: () => void;
   game: Game | null;
   theme: Theme;
-  onRomSelected: (file: File) => void;
+  onRomSelected: (file: File, fromCloud?: boolean) => void | Promise<void>;
   showToast: (msg: string) => void;
 }
 
@@ -35,8 +35,6 @@ export const MissingRomModal: React.FC<MissingRomModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  if (!isOpen || !game) return null;
-
   const handleDownloadFromCloud = async () => {
     if (!game) return;
     setDownloadingCloud(true);
@@ -44,7 +42,7 @@ export const MissingRomModal: React.FC<MissingRomModalProps> = ({
       const res = await fetchRomFromCloud(game.id, game.fileName, true);
       if (res.file) {
         showToast(`Cartridge plugged in! Launching ${game.title}...`);
-        onRomSelected(res.file);
+        onRomSelected(res.file, true);
         onClose();
       } else {
         showToast(res.error || 'ROM not found in Cloud Vault. Please select a local ROM file.');
@@ -65,13 +63,16 @@ export const MissingRomModal: React.FC<MissingRomModalProps> = ({
 
   return (
     <ModalShell
-      isOpen={isOpen}
+      isOpen={isOpen && !!game}
       onClose={onClose}
       labelledBy="missing-rom-dialog-title"
+      closeOnScrim={!downloadingCloud}
       panelClassName={`w-full max-w-md ${
         theme.isLight ? 'border-[#cfcac0] bg-[#eae6dd]' : 'border-[#222227] bg-[#131316]'
       }`}
     >
+      {game && (
+        <>
         {/* Header */}
         <div className={`flex items-center justify-between px-4 sm:px-5 py-3.5 border-b ${
           theme.isLight ? 'border-[#cfcac0] bg-[#dedad0]' : 'border-[#222227] bg-[#0a0a0c]'
@@ -205,6 +206,8 @@ export const MissingRomModal: React.FC<MissingRomModalProps> = ({
             Cancel
           </button>
         </div>
+        </>
+      )}
     </ModalShell>
   );
 };

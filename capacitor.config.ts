@@ -10,16 +10,9 @@ const config: CapacitorConfig = {
     iosScheme: 'https',
   },
   android: {
-    allowMixedContent: true,
+    allowMixedContent: false,
     captureInput: true,
-    webContentsDebuggingEnabled: true,
-    overrideUserAgent: 'RetroStation/Capacitor',
-    buildOptions: {
-      keystorePath: 'debug.keystore',
-      keystorePassword: 'android',
-      keyAlias: 'androiddebugkey',
-      keyPassword: 'android',
-    },
+    appendUserAgent: 'RetroStation/Capacitor',
   },
   plugins: {
     Browser: { presentationStyle: 'fullscreen' },

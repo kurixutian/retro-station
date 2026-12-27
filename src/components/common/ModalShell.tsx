@@ -8,6 +8,8 @@ interface ModalShellProps {
   panelClassName?: string;
   /** Clicking the dark scrim closes the modal. */
   closeOnScrim?: boolean;
+  /** Disable closing via Escape key. */
+  disableEscape?: boolean;
   children: React.ReactNode;
 }
 
@@ -23,10 +25,33 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   labelledBy,
   panelClassName = '',
   closeOnScrim = false,
+  disableEscape = false,
   children,
 }) => {
   const [mounted, setMounted] = React.useState(isOpen);
   const [closing, setClosing] = React.useState(false);
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
+  React.useEffect(() => {
+    if (!isOpen || disableEscape) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, disableEscape]);
 
   React.useEffect(() => {
     if (isOpen) {

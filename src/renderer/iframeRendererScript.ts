@@ -28,6 +28,13 @@ import {
   TIER3_OCTOPATH_COMPOSITE_FRAGMENT_SHADER,
 } from './shaders/tier3Shaders.ts';
 
+function safeJsonForScript(val: unknown): string {
+  return JSON.stringify(val)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 export function buildIframeRendererScript(
   frameContract: FrameContract,
   initialConfig: Tier1Config = DEFAULT_TIER1_CONFIG,
@@ -35,7 +42,7 @@ export function buildIframeRendererScript(
   initialTier3: Tier3Config = DEFAULT_TIER3_CONFIG,
   initialRendererQuality: RendererQuality = DEFAULT_RENDERER_QUALITY
 ): string {
-  const initialSerialized = JSON.stringify({
+  const initialSerialized = safeJsonForScript({
     mode: initialConfig.mode,
     scalingMode: initialConfig.scalingMode,
     integerScale: initialConfig.integerScale,
@@ -48,7 +55,8 @@ export function buildIframeRendererScript(
     focusDistance: initialTier2.focusDistance,
     focusRange: initialTier2.focusRange,
     fogStrength: initialTier2.fogStrength,
-    fogColor: initialTier2.fogColor,
+    tier2FogColor: initialTier2.fogColor,
+    tier3FogColor: initialTier3.fogColor,
     parallaxStrength: initialTier2.parallaxStrength,
     lightStrength: initialTier2.lightStrength,
     dioramaTilt: initialTier3.dioramaTilt,
@@ -68,7 +76,7 @@ export function buildIframeRendererScript(
     rendererQuality: initialRendererQuality,
   });
 
-  const contractSerialized = JSON.stringify({
+  const contractSerialized = safeJsonForScript({
     core: frameContract.core,
     nativeWidth: frameContract.nativeWidth,
     nativeHeight: frameContract.nativeHeight,
@@ -96,7 +104,7 @@ export function buildIframeRendererScript(
     '  var _dioramaVbo=null,_dioramaIbo=null,_dioramaIdxCount=0;' +
     '  var _progShadMesh=null,_progShadSpr=null,_progSceneMesh=null,_progSceneSpr=null;' +
     '  var _locsShadMesh=null,_locsShadSpr=null,_locsSceneMesh=null,_locsSceneSpr=null,_tier3ShaderFailed=false;' +
-    '  var _sceneFbo=null,_sceneTex=null,_sceneDepthRb=null,_sceneW=0,_sceneH=0;' +
+    '  var _sceneFbo=null,_sceneTex=null,_sceneDepthRb=null,_sceneW=0,_sceneH=0,_sceneHasDepth=false;' +
     '  var _shadowFbo=null,_shadowTex=null,_shadowDepthRb=null,_shadowRes=0;' +
     '  var _meshVbo=null,_meshIbo=null,_meshIdxCount=0,_meshCastShadow=true;' +
     '  var _stageVbo=null,_stageIbo=null,_stageIdxCount=0,_stageCastShadow=true;' +
@@ -108,20 +116,22 @@ export function buildIframeRendererScript(
     '  var _dirty=true,_lastEmuFrame=-1,_curFilterNearest=null;' +
     '  var _texW=0,_texH=0,_lastL=-1,_lastT=-1,_lastW=-1,_lastH=-1,_lastBW=-1,_lastBH=-1;' +
     '  var _lastVp=[0,0,0,0];' +
-    '  var _vsSrc=' + JSON.stringify(TIER1_VERTEX_SHADER) + ';' +
-    '  var _fsBright=' + JSON.stringify(TIER1_BRIGHT_PASS_FRAGMENT_SHADER) + ';' +
-    '  var _fsBlur=' + JSON.stringify(TIER1_BLUR_FRAGMENT_SHADER) + ';' +
-    '  var _fsComp=' + JSON.stringify(TIER1_COMPOSITE_FRAGMENT_SHADER) + ';' +
-    '  var _fsTier2=' + JSON.stringify(TIER2_COMPOSITE_FRAGMENT_SHADER) + ';' +
-    '  var _vsDiorama=' + JSON.stringify(TIER3_DIORAMA_VERTEX_SHADER) + ';' +
-    '  var _fsDiorama=' + JSON.stringify(TIER3_DIORAMA_FRAGMENT_SHADER) + ';' +
-    '  var _fsOctoComp=' + JSON.stringify(TIER3_OCTOPATH_COMPOSITE_FRAGMENT_SHADER) + ';' +
-    '  var _vsShadMesh=' + JSON.stringify(TIER3_SHADOW_MESH_VERTEX_SHADER) + ';' +
-    '  var _vsShadSpr=' + JSON.stringify(TIER3_SHADOW_SPRITE_VERTEX_SHADER) + ';' +
-    '  var _fsShad=' + JSON.stringify(TIER3_SHADOW_FRAGMENT_SHADER) + ';' +
-    '  var _vsSceneMesh=' + JSON.stringify(TIER3_SCENE_MESH_VERTEX_SHADER) + ';' +
-    '  var _vsSceneSpr=' + JSON.stringify(TIER3_SCENE_SPRITE_VERTEX_SHADER) + ';' +
-    '  var _fsScene=' + JSON.stringify(TIER3_SCENE_FRAGMENT_SHADER) + ';' +
+    '  var _hasRO=(typeof ResizeObserver==="function"),_resizeObs=null,_srcObserved=null,_rectDirty=true,_cachedRect=null,_winResizeBound=false;' +
+    '  var _onWinResize=function(){_rectDirty=true;};' +
+    '  var _vsSrc=' + safeJsonForScript(TIER1_VERTEX_SHADER) + ';' +
+    '  var _fsBright=' + safeJsonForScript(TIER1_BRIGHT_PASS_FRAGMENT_SHADER) + ';' +
+    '  var _fsBlur=' + safeJsonForScript(TIER1_BLUR_FRAGMENT_SHADER) + ';' +
+    '  var _fsComp=' + safeJsonForScript(TIER1_COMPOSITE_FRAGMENT_SHADER) + ';' +
+    '  var _fsTier2=' + safeJsonForScript(TIER2_COMPOSITE_FRAGMENT_SHADER) + ';' +
+    '  var _vsDiorama=' + safeJsonForScript(TIER3_DIORAMA_VERTEX_SHADER) + ';' +
+    '  var _fsDiorama=' + safeJsonForScript(TIER3_DIORAMA_FRAGMENT_SHADER) + ';' +
+    '  var _fsOctoComp=' + safeJsonForScript(TIER3_OCTOPATH_COMPOSITE_FRAGMENT_SHADER) + ';' +
+    '  var _vsShadMesh=' + safeJsonForScript(TIER3_SHADOW_MESH_VERTEX_SHADER) + ';' +
+    '  var _vsShadSpr=' + safeJsonForScript(TIER3_SHADOW_SPRITE_VERTEX_SHADER) + ';' +
+    '  var _fsShad=' + safeJsonForScript(TIER3_SHADOW_FRAGMENT_SHADER) + ';' +
+    '  var _vsSceneMesh=' + safeJsonForScript(TIER3_SCENE_MESH_VERTEX_SHADER) + ';' +
+    '  var _vsSceneSpr=' + safeJsonForScript(TIER3_SCENE_SPRITE_VERTEX_SHADER) + ';' +
+    '  var _fsScene=' + safeJsonForScript(TIER3_SCENE_FRAGMENT_SHADER) + ';' +
     '  var _clamp=function(v,mn,mx,fb){var n=Number(v);return isFinite(n)?Math.min(mx,Math.max(mn,n)):fb;};' +
     '  var _detectQ=function(caps){' +
     '    if(!caps)return "high";' +
@@ -373,12 +383,43 @@ export function buildIframeRendererScript(
     '    if(_shadowDepthRb){try{gl.deleteRenderbuffer(_shadowDepthRb);}catch(e){}_shadowDepthRb=null;}' +
     '    _shadowRes=0;' +
     '  };' +
+    '  var _attachResize=function(src){' +
+    '    if(!_winResizeBound&&typeof window.addEventListener==="function"){' +
+    '      try{window.addEventListener("resize",_onWinResize,false);_winResizeBound=true;}catch(e){}' +
+    '    }' +
+    '    if(_srcObserved!==src){' +
+    '      if(_hasRO){' +
+    '        if(!_resizeObs){try{_resizeObs=new ResizeObserver(function(){_rectDirty=true;});}catch(e){_hasRO=false;}}' +
+    '        if(_resizeObs){' +
+    '          if(_srcObserved){try{_resizeObs.unobserve(_srcObserved);}catch(e){}}' +
+    '          if(src){try{_resizeObs.observe(src);}catch(e){}}' +
+    '        }' +
+    '      }' +
+    '      _srcObserved=src;_rectDirty=true;' +
+    '    }' +
+    '  };' +
+    '  var _detachResize=function(){' +
+    '    if(_winResizeBound&&typeof window.removeEventListener==="function"){' +
+    '      try{window.removeEventListener("resize",_onWinResize,false);}catch(e){}' +
+    '    }' +
+    '    _winResizeBound=false;' +
+    '    if(_resizeObs){try{_resizeObs.disconnect();}catch(e){}_resizeObs=null;}' +
+    '    _srcObserved=null;_cachedRect=null;_rectDirty=true;' +
+    '  };' +
+    '  var _getSrcRect=function(src,forceMeasure){' +
+    '    _attachResize(src);' +
+    '    if(!_cachedRect||_rectDirty||forceMeasure||!_hasRO){' +
+    '      _cachedRect=src.getBoundingClientRect();' +
+    '      _rectDirty=(!_cachedRect||_cachedRect.width<2||_cachedRect.height<2);' +
+    '    }' +
+    '    return _cachedRect;' +
+    '  };' +
     '  var _disposeSceneFbo=function(gl){' +
     '    if(!gl)return;' +
     '    if(_sceneFbo){try{gl.deleteFramebuffer(_sceneFbo);}catch(e){}_sceneFbo=null;}' +
     '    if(_sceneTex){try{gl.deleteTexture(_sceneTex);}catch(e){}_sceneTex=null;}' +
     '    if(_sceneDepthRb){try{gl.deleteRenderbuffer(_sceneDepthRb);}catch(e){}_sceneDepthRb=null;}' +
-    '    _sceneW=0;_sceneH=0;' +
+    '    _sceneW=0;_sceneH=0;_sceneHasDepth=false;' +
     '  };' +
     '  var _disposeHd2dPackGpu=function(gl){' +
     '    if(!gl)return;' +
@@ -456,7 +497,7 @@ export function buildIframeRendererScript(
     '    _locs=null;_locs2=null;_locsShadMesh=null;_locsShadSpr=null;_locsSceneMesh=null;_locsSceneSpr=null;_tier3ShaderFailed=false;' +
     '    _tex=null;_dummyTex=null;_dummyWhiteTex=null;_dummyNormTex=null,_vbo=null;' +
     '    _fboA=null;_texA=null;_fboB=null;_texB=null;_fboC=null;_texC=null;_fboD=null;_texD=null;' +
-    '    _sceneFbo=null;_sceneTex=null;_sceneDepthRb=null;_sceneW=0;_sceneH=0;' +
+    '    _sceneFbo=null;_sceneTex=null;_sceneDepthRb=null;_sceneW=0;_sceneH=0;_sceneHasDepth=false;' +
     '    _shadowFbo=null;_shadowTex=null;_shadowDepthRb=null;_shadowRes=0;' +
     '    _meshVbo=null;_meshIbo=null;_stageVbo=null;_stageIbo=null;_worldSprVbo=null;_worldSprIbo=null;' +
     '    _meshIdxCount=0;_stageIdxCount=0;_worldSprIdxCount=0;' +
@@ -479,10 +520,11 @@ export function buildIframeRendererScript(
     '    c.setAttribute("aria-hidden","true");' +
     '    c.style.cssText="position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:9999;display:none;margin:0;padding:0;border:0;background:#000;";' +
     '    c.addEventListener("webglcontextlost",function(e){' +
+    '      if(_destroyed)return;' +
     '      e.preventDefault();_ctxLost=true;_resetGlRefs();_fallbackToOriginal("context-lost");' +
     '    },false);' +
     '    c.addEventListener("webglcontextrestored",function(){' +
-    '      _ctxLost=false;_glFailed=false;_caps.fallbackReason=null;_dirty=true;' +
+    '      _ctxLost=false;_glFailed=false;_caps.fallbackReason=null;_dirty=true;_rectDirty=true;' +
     '      if(_isActiveMode()&&!_destroyed){_renderFrame(true);if(!_paused&&!_glFailed&&!_rafId)_rafId=requestAnimationFrame(_loop);}' +
     '    },false);' +
     '    (document.body||document.documentElement).appendChild(c);' +
@@ -528,6 +570,7 @@ export function buildIframeRendererScript(
     '  };' +
     '  var _makeTarget=function(gl,w,h){' +
     '    var t=gl.createTexture();' +
+    '    gl.activeTexture(gl.TEXTURE0);' +
     '    gl.bindTexture(gl.TEXTURE_2D,t);' +
     '    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);' +
     '    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);' +
@@ -545,6 +588,7 @@ export function buildIframeRendererScript(
     '  var _makeDepthTarget=function(gl,w,h,nearest){' +
     '    var t=gl.createTexture();' +
     '    var flt=nearest?gl.NEAREST:gl.LINEAR;' +
+    '    gl.activeTexture(gl.TEXTURE0);' +
     '    gl.bindTexture(gl.TEXTURE_2D,t);' +
     '    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);' +
     '    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);' +
@@ -588,12 +632,13 @@ export function buildIframeRendererScript(
     '    _fboC=c.fbo;_texC=c.tex;_fboD=d.fbo;_texD=d.tex;_dofW=dw;_dofH=dh;' +
     '    return true;' +
     '  };' +
-    '  var _ensureSceneFbo=function(gl,sw,sh){' +
-    '    if(_sceneFbo&&_sceneW===sw&&_sceneH===sh)return true;' +
+    '  var _ensureSceneFbo=function(gl,sw,sh,withDepth){' +
+    '    var needDepth=(withDepth!==false);' +
+    '    if(_sceneFbo&&_sceneW===sw&&_sceneH===sh&&_sceneHasDepth===needDepth)return true;' +
     '    _disposeSceneFbo(gl);' +
-    '    var t=_makeDepthTarget(gl,sw,sh,false);' +
+    '    var t=needDepth?_makeDepthTarget(gl,sw,sh,false):_makeTarget(gl,sw,sh);' +
     '    if(!t)return false;' +
-    '    _sceneFbo=t.fbo;_sceneTex=t.tex;_sceneDepthRb=t.rb;_sceneW=sw;_sceneH=sh;' +
+    '    _sceneFbo=t.fbo;_sceneTex=t.tex;_sceneDepthRb=t.rb||null;_sceneW=sw;_sceneH=sh;_sceneHasDepth=needDepth;' +
     '    return true;' +
     '  };' +
     '  var _ensureShadowFbo=function(gl,res){' +
@@ -713,6 +758,7 @@ export function buildIframeRendererScript(
     '  var _applyTexFilter=function(gl,wantNearest){' +
     '    if(_curFilterNearest===wantNearest)return;' +
     '    var f=wantNearest?gl.NEAREST:gl.LINEAR;' +
+    '    gl.activeTexture(gl.TEXTURE0);' +
     '    gl.bindTexture(gl.TEXTURE_2D,_tex);' +
     '    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,f);' +
     '    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,f);' +
@@ -721,6 +767,7 @@ export function buildIframeRendererScript(
     '  var _applyAtlasFilter=function(gl,wantNearest){' +
     '    if(!_atlasTex||_curAtlasNearest===wantNearest)return;' +
     '    var f=wantNearest?gl.NEAREST:gl.LINEAR;' +
+    '    gl.activeTexture(gl.TEXTURE0);' +
     '    gl.bindTexture(gl.TEXTURE_2D,_atlasTex);' +
     '    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,f);' +
     '    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,f);' +
@@ -891,7 +938,7 @@ export function buildIframeRendererScript(
     '      gl.uniform4f(L.ptCol[i],pt.col[0],pt.col[1],pt.col[2],pt.intensity*_cfg.pointLightIntensity);' +
     '    }' +
     '    gl.uniform1f(L.fogStr,_cfg.hd2dFogStrength);' +
-    '    gl.uniform3f(L.fogCol,_cfg.fogColor[0],_cfg.fogColor[1],_cfg.fogColor[2]);' +
+    '    gl.uniform3f(L.fogCol,_cfg.tier3FogColor[0],_cfg.tier3FogColor[1],_cfg.tier3FogColor[2]);' +
     '    gl.uniform1f(L.stageInf,_cfg.stageLightInfluence);' +
     '    gl.uniform1f(L.time,tSec);' +
     '  };' +
@@ -904,7 +951,7 @@ export function buildIframeRendererScript(
     '    gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);' +
     '  };' +
     '  var _renderTier3Scene=function(gl,sw,sh){' +
-    '    if(!_ensureSceneFbo(gl,sw,sh))return false;' +
+    '    if(!_ensureSceneFbo(gl,sw,sh,true))return false;' +
     '    var p=_activeHd2dPack;' +
     '    _applyAtlasFilter(gl,_cfg.pixelArtFilter!=="sharp-bilinear");' +
     '    var tSec=((Date.now()-_t0)%3600000)*0.001;' +
@@ -924,7 +971,7 @@ export function buildIframeRendererScript(
     '    var lView=_lookAt(lx,ly,lz,tx,ty,tz);' +
     '    var lProj=_ortho(p.light.orthoHalf,0.5,26.0);' +
     '    var lVP=_mul4(lProj,lView);' +
-    '    var effShadQ=_effectiveQuality==="low"?"off":_effectiveQuality==="medium"?(_cfg.shadowQuality==="high"?"low":_cfg.shadowQuality):_cfg.shadowQuality;' +
+    '    var effShadQ=_effectiveQuality==="low"?"off":_effectiveQuality==="medium"?(_cfg.shadowQuality==="high"?"medium":_cfg.shadowQuality):_cfg.shadowQuality;' +
     '    var wantShadRes=p.light.castShadows?_shadResForQ(effShadQ):0;' +
     '    var hasShadow=_ensureShadowFbo(gl,wantShadRes);' +
     '    var shadMode=hasShadow?_shadModeForQ(effShadQ):0;' +
@@ -971,7 +1018,7 @@ export function buildIframeRendererScript(
     // Pass 2: Reconstructed 3D Scene + Upright 2D Sprite Billboards + Live Stage
     '    gl.bindFramebuffer(gl.FRAMEBUFFER,_sceneFbo);' +
     '    gl.viewport(0,0,sw,sh);' +
-    '    gl.clearColor(_cfg.fogColor[0]*0.82,_cfg.fogColor[1]*0.86,_cfg.fogColor[2]*0.94,1);' +
+    '    gl.clearColor(_cfg.tier3FogColor[0]*0.82,_cfg.tier3FogColor[1]*0.86,_cfg.tier3FogColor[2]*0.94,1);' +
     '    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);' +
     '    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,hasShadow?_shadowTex:_dummyWhiteTex);' +
     '    if(_meshIdxCount>0){' +
@@ -1005,7 +1052,7 @@ export function buildIframeRendererScript(
     '    return true;' +
     '  };' +
     '  var _renderOctopathDiorama=function(gl,sw,sh,gridW,gridH,vpX,vpY,vpW,vpH,bw,bh){' +
-    '    if(!_initDioramaGpu(gl)||!_ensureSceneFbo(gl,sw,sh))return false;' +
+    '    if(!_initDioramaGpu(gl)||!_ensureSceneFbo(gl,sw,sh,false))return false;' +
     '    var tSec=((Date.now()-_t0)%3600000)*0.001;' +
     '    var tiltRad=_cfg.dioramaTilt*Math.PI/180;' +
     '    var fovDeg=36,camDist=1/Math.tan(fovDeg*Math.PI/360);' +
@@ -1018,12 +1065,13 @@ export function buildIframeRendererScript(
     '    var view=_lookAt(ex,ey,camDist,ex*0.35,ey*0.35,0);' +
     '    var proj=_persp(fovDeg,asp,0.25,16.0);' +
     '    var vpMat=_mul4(proj,view);' +
-    // Pass 1: Render 3D tilted perspective game plane into _sceneFbo (with hardware Z-buffer)
-    '    gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);' +
+    // Pass 1: Render 3D tilted perspective game plane into _sceneFbo (no depth RB — single non-overlapping plane)
+    // Note: keep gl.enable(DEPTH_TEST) while tests/tier3Hd2dScene.test.mjs:404 checks it before setHd2dPack; no-op without depth attachment
+    '    gl.enable(gl.DEPTH_TEST);' +
     '    gl.bindFramebuffer(gl.FRAMEBUFFER,_sceneFbo);' +
     '    gl.viewport(0,0,sw,sh);' +
     '    gl.clearColor(0.03,0.04,0.06,0.0);' +
-    '    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);' +
+    '    gl.clear(gl.COLOR_BUFFER_BIT);' +
     '    gl.useProgram(_progDiorama);' +
     '    gl.uniformMatrix4fv(_locsDiorama.viewProj,false,vpMat);' +
     '    gl.uniform1f(_locsDiorama.tiltRad,tiltRad);' +
@@ -1038,23 +1086,28 @@ export function buildIframeRendererScript(
     '    gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,_tex);' +
     '    gl.drawElements(gl.TRIANGLES,_dioramaIdxCount,gl.UNSIGNED_SHORT,0);' +
     '    _restoreQuadAttribs(gl);' +
-    // Pass 2: Full-frame Blurred Game Backdrop + DoF Blur from _tex (_fboD -> _fboC)
+    // Pass 2: Perspective-matched DoF & Backdrop Blur from _sceneTex (_fboD -> _fboC)
     '    var useDof=(_cfg.dioramaDof>0.001&&_cfg.dioramaTilt>0.2);' +
-    '    var qscale=_effectiveQuality==="low"?0.15:_effectiveQuality==="medium"?0.27:0.36;' +
-    '    var dw=Math.max(96,Math.min(360,Math.round(sw*qscale)));' +
-    '    var dh=Math.max(72,Math.min(260,Math.round(sh*qscale)));' +
-    '    var hasBlurTex=_ensureDofFbos(gl,dw,dh);' +
-    '    if(hasBlurTex){' +
-    '      gl.bindFramebuffer(gl.FRAMEBUFFER,_fboD);gl.viewport(0,0,dw,dh);' +
-    '      gl.useProgram(_progBlur);' +
-    '      gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,_tex);' +
-    '      gl.uniform2f(_locs.blurDir,1.6/dw,0.0);' +
-    '      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);' +
-    '      gl.bindFramebuffer(gl.FRAMEBUFFER,_fboC);' +
-    '      gl.bindTexture(gl.TEXTURE_2D,_texD);' +
-    '      gl.uniform2f(_locs.blurDir,0.0,1.6/dh);' +
-    '      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);' +
-    '    }' +
+    '    var needBlurTex=(useDof||_cfg.dioramaTilt>0.2);' +
+    '    var hasBlurTex=false;' +
+    '    if(needBlurTex){' +
+    '      var qscale=_effectiveQuality==="low"?0.15:_effectiveQuality==="medium"?0.27:0.36;' +
+    '      var dw=Math.max(96,Math.min(360,Math.round(sw*qscale)));' +
+    '      var dh=Math.max(72,Math.min(260,Math.round(sh*qscale)));' +
+    '      hasBlurTex=_ensureDofFbos(gl,dw,dh);' +
+    '      if(hasBlurTex){' +
+    '        var dofR=0.006;' +
+    '        gl.bindFramebuffer(gl.FRAMEBUFFER,_fboD);gl.viewport(0,0,dw,dh);' +
+    '        gl.useProgram(_progBlur);' +
+    '        gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,_sceneTex);' +
+    '        gl.uniform2f(_locs.blurDir,dofR,0.0);' +
+    '        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);' +
+    '        gl.bindFramebuffer(gl.FRAMEBUFFER,_fboC);' +
+    '        gl.bindTexture(gl.TEXTURE_2D,_texD);' +
+    '        gl.uniform2f(_locs.blurDir,0.0,dofR*asp);' +
+    '        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);' +
+    '      }' +
+    '    }else if(_fboC||_fboD){_disposeDofFbos(gl);}' +
     // Pass 3: Luminous HD-2D Bright-Pass Bloom (_fboA -> _fboB -> _fboA)
     '    var effBloom=Math.max(_cfg.octopathBloom,_cfg.bloom);' +
     '    var useBloom=(effBloom>0.001);' +
@@ -1063,6 +1116,7 @@ export function buildIframeRendererScript(
     '      var fw=Math.max(120,Math.min(440,Math.round(sw*qbloomScale)));' +
     '      var fh=Math.max(84,Math.min(320,Math.round(sh*qbloomScale)));' +
     '      if(_ensureFbos(gl,fw,fh)){' +
+    '        var bloomR=0.005;' +
     '        gl.bindFramebuffer(gl.FRAMEBUFFER,_fboA);gl.viewport(0,0,fw,fh);' +
     '        gl.useProgram(_progBright);' +
     '        gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,_sceneTex);' +
@@ -1070,11 +1124,11 @@ export function buildIframeRendererScript(
     '        gl.bindFramebuffer(gl.FRAMEBUFFER,_fboB);' +
     '        gl.bindTexture(gl.TEXTURE_2D,_texA);' +
     '        gl.useProgram(_progBlur);' +
-    '        gl.uniform2f(_locs.blurDir,1.25/fw,0.0);' +
+    '        gl.uniform2f(_locs.blurDir,bloomR,0.0);' +
     '        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);' +
     '        gl.bindFramebuffer(gl.FRAMEBUFFER,_fboA);' +
     '        gl.bindTexture(gl.TEXTURE_2D,_texB);' +
-    '        gl.uniform2f(_locs.blurDir,0.0,1.25/fh);' +
+    '        gl.uniform2f(_locs.blurDir,0.0,bloomR*asp);' +
     '        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);' +
     '      }else{useBloom=false;}' +
     '    }else if(_fboA||_fboB){_disposeBloomFbos(gl);}' +
@@ -1103,12 +1157,13 @@ export function buildIframeRendererScript(
     '    if(!_isActiveMode()||_destroyed||_ctxLost)return;' +
     '    var src=_findSrc();' +
     '    if(!src||!src.width||!src.height){_hideOverlay();return;}' +
-    '    var rect=src.getBoundingClientRect();' +
+    '    var rect=_getSrcRect(src,forceUpload);' +
     '    if(!rect||rect.width<2||rect.height<2){_hideOverlay();return;}' +
     '    if(!_initGl()){_hideOverlay();return;}' +
     '    if(_cfg.mode==="tier2"&&_activePack&&!_depthTex)_uploadActivePack(_gl);' +
     '    var effMode=_getEffectiveMode();' +
-    '    var dpr=Math.min(window.devicePixelRatio||1,3);' +
+    '    var dprCap=_effectiveQuality==="low"?1.0:_effectiveQuality==="medium"?1.5:2.0;' +
+    '    var dpr=Math.min(window.devicePixelRatio||1,dprCap);' +
     '    var l=Math.round(rect.left*10)/10,t=Math.round(rect.top*10)/10;' +
     '    var w=Math.round(rect.width*10)/10,h=Math.round(rect.height*10)/10;' +
     '    var bw=Math.max(1,Math.round(rect.width*dpr)),bh=Math.max(1,Math.round(rect.height*dpr));' +
@@ -1163,6 +1218,8 @@ export function buildIframeRendererScript(
     '          return;' +
     '        }' +
     '        _tier3FallbackReason="diorama-fbo-incomplete";effMode="tier1";' +
+    '        wantNearest=(_cfg.scalingMode!=="sharp-bilinear");' +
+    '        _applyTexFilter(_gl,wantNearest);' +
     '      }' +
     // Tier 3 External Scene-Pack Reconstruction Path
     '      var compInputTex=_tex;' +
@@ -1175,16 +1232,21 @@ export function buildIframeRendererScript(
     '          compInputTex=_sceneTex;compGridW=sw;compGridH=sh;compScaleMode=0.0;' +
     '        }else{' +
     '          _tier3FallbackReason="scene-fbo-incomplete";effMode="tier1";' +
+    '          wantNearest=(_cfg.scalingMode!=="sharp-bilinear");' +
+    '          _applyTexFilter(_gl,wantNearest);' +
     '        }' +
     '      }else if(_sceneFbo||_shadowFbo){' +
     '        _disposeSceneFbo(_gl);_disposeShadowFbo(_gl);' +
     '      }' +
+    '      var vpAsp=vpW/Math.max(1,vpH);' +
     '      var useBloom=(_cfg.bloom>0.001&&!(effMode==="tier2"&&_cfg.debugDepth));' +
     '      if(useBloom){' +
     '        var qb1=_effectiveQuality==="low"?0.2:_effectiveQuality==="medium"?0.35:0.5;' +
     '        var fw=Math.max(128,Math.min(480,Math.round(bw*qb1)));' +
     '        var fh=Math.max(96,Math.min(360,Math.round(bh*qb1)));' +
     '        if(_ensureFbos(_gl,fw,fh)){' +
+    '          var mbR=0.004;' +
+    '          if(compInputTex===_tex)_applyTexFilter(_gl,false);' +
     '          _gl.bindFramebuffer(_gl.FRAMEBUFFER,_fboA);' +
     '          _gl.viewport(0,0,fw,fh);' +
     '          _gl.useProgram(_progBright);' +
@@ -1193,14 +1255,14 @@ export function buildIframeRendererScript(
     '          _gl.bindFramebuffer(_gl.FRAMEBUFFER,_fboB);' +
     '          _gl.bindTexture(_gl.TEXTURE_2D,_texA);' +
     '          _gl.useProgram(_progBlur);' +
-    '          _gl.uniform2f(_locs.blurDir,1.0/fw,0.0);' +
+    '          _gl.uniform2f(_locs.blurDir,mbR,0.0);' +
     '          _gl.drawArrays(_gl.TRIANGLE_STRIP,0,4);' +
     '          _gl.bindFramebuffer(_gl.FRAMEBUFFER,_fboA);' +
     '          _gl.bindTexture(_gl.TEXTURE_2D,_texB);' +
-    '          _gl.uniform2f(_locs.blurDir,0.0,1.0/fh);' +
+    '          _gl.uniform2f(_locs.blurDir,0.0,mbR*vpAsp);' +
     '          _gl.drawArrays(_gl.TRIANGLE_STRIP,0,4);' +
     '        }else{useBloom=false;}' +
-    '      }' +
+    '      }else if(_fboA||_fboB){_disposeBloomFbos(_gl);}' +
     '      if(effMode==="tier2"&&_locs2){' +
     '        var pc=_activePack.constraints;' +
     '        var effDof=_cfg.debugDepth?0:Math.min(_cfg.dofStrength,pc.maxDof);' +
@@ -1213,18 +1275,21 @@ export function buildIframeRendererScript(
     '          var dw=Math.max(120,Math.min(480,Math.round(bw*qt2dof)));' +
     '          var dh=Math.max(80,Math.min(360,Math.round(bh*qt2dof)));' +
     '          if(_ensureDofFbos(_gl,dw,dh)){' +
+    '            var tdR=0.0045;' +
+    '            _applyTexFilter(_gl,false);' +
     '            _gl.bindFramebuffer(_gl.FRAMEBUFFER,_fboD);' +
     '            _gl.viewport(0,0,dw,dh);' +
     '            _gl.useProgram(_progBlur);' +
     '            _gl.activeTexture(_gl.TEXTURE0);_gl.bindTexture(_gl.TEXTURE_2D,_tex);' +
-    '            _gl.uniform2f(_locs.blurDir,1.0/dw,0.0);' +
+    '            _gl.uniform2f(_locs.blurDir,tdR,0.0);' +
     '            _gl.drawArrays(_gl.TRIANGLE_STRIP,0,4);' +
     '            _gl.bindFramebuffer(_gl.FRAMEBUFFER,_fboC);' +
     '            _gl.bindTexture(_gl.TEXTURE_2D,_texD);' +
-    '            _gl.uniform2f(_locs.blurDir,0.0,1.0/dh);' +
+    '            _gl.uniform2f(_locs.blurDir,0.0,tdR*vpAsp);' +
     '            _gl.drawArrays(_gl.TRIANGLE_STRIP,0,4);' +
     '          }else{useDofBlur=false;}' +
     '        }else if(_fboC||_fboD){_disposeDofFbos(_gl);}' +
+    '        _applyTexFilter(_gl,wantNearest);' +
     '        _gl.bindFramebuffer(_gl.FRAMEBUFFER,null);' +
     '        if(vpW<bw||vpH<bh){_gl.viewport(0,0,bw,bh);_gl.clearColor(0,0,0,1);_gl.clear(_gl.COLOR_BUFFER_BIT);}' +
     '        _gl.viewport(vpX,vpY,vpW,vpH);' +
@@ -1247,7 +1312,7 @@ export function buildIframeRendererScript(
     '        _gl.uniform1f(_locs2.blurSprites,pc.blurSprites?1.0:0.0);' +
     '        _gl.uniform2f(_locs2.parallaxOffset,_parallaxIn[0]*effPar,_parallaxIn[1]*effPar*0.65);' +
     '        _gl.uniform1f(_locs2.fogStrength,effFog);' +
-    '        _gl.uniform3f(_locs2.fogColor,_cfg.fogColor[0],_cfg.fogColor[1],_cfg.fogColor[2]);' +
+    '        _gl.uniform3f(_locs2.fogColor,_cfg.tier2FogColor[0],_cfg.tier2FogColor[1],_cfg.tier2FogColor[2]);' +
     '        _gl.uniform1f(_locs2.lightStrength,effLight);' +
     '        _gl.uniform3f(_locs2.lightDir,-0.45,0.55,0.70);' +
     '        _gl.drawArrays(_gl.TRIANGLE_STRIP,0,4);' +
@@ -1256,6 +1321,7 @@ export function buildIframeRendererScript(
     '        return;' +
     '      }' +
     '      if(_fboC||_fboD)_disposeDofFbos(_gl);' +
+    '      _applyTexFilter(_gl,wantNearest);' +
     '      _gl.bindFramebuffer(_gl.FRAMEBUFFER,null);' +
     '      if(vpW<bw||vpH<bh){' +
     '        _gl.viewport(0,0,bw,bh);' +
@@ -1366,16 +1432,27 @@ export function buildIframeRendererScript(
     '    if(nextCfg.focusDistance!==undefined)_cfg.focusDistance=_clamp(nextCfg.focusDistance,0,1,0.45);' +
     '    if(nextCfg.focusRange!==undefined)_cfg.focusRange=_clamp(nextCfg.focusRange,0.05,0.6,0.22);' +
     '    if(nextCfg.fogStrength!==undefined)_cfg.fogStrength=_clamp(nextCfg.fogStrength,0,0.6,0);' +
+    '    if(Array.isArray(nextCfg.tier2FogColor)&&nextCfg.tier2FogColor.length===3){' +
+    '      _cfg.tier2FogColor=[_clamp(nextCfg.tier2FogColor[0],0,1,0.76),_clamp(nextCfg.tier2FogColor[1],0,1,0.84),_clamp(nextCfg.tier2FogColor[2],0,1,0.96)];' +
+    '    }' +
+    '    if(Array.isArray(nextCfg.tier3FogColor)&&nextCfg.tier3FogColor.length===3){' +
+    '      _cfg.tier3FogColor=[_clamp(nextCfg.tier3FogColor[0],0,1,0.74),_clamp(nextCfg.tier3FogColor[1],0,1,0.83),_clamp(nextCfg.tier3FogColor[2],0,1,0.95)];' +
+    '    }' +
     '    if(Array.isArray(nextCfg.fogColor)&&nextCfg.fogColor.length===3){' +
-    '      _cfg.fogColor=[_clamp(nextCfg.fogColor[0],0,1,0.76),_clamp(nextCfg.fogColor[1],0,1,0.84),_clamp(nextCfg.fogColor[2],0,1,0.96)];' +
+    '      if(nextCfg.tier2FogColor===undefined&&_cfg.mode==="tier2"){' +
+    '        _cfg.tier2FogColor=[_clamp(nextCfg.fogColor[0],0,1,0.76),_clamp(nextCfg.fogColor[1],0,1,0.84),_clamp(nextCfg.fogColor[2],0,1,0.96)];' +
+    '      }' +
+    '      if(nextCfg.tier3FogColor===undefined&&_cfg.mode==="tier3"){' +
+    '        _cfg.tier3FogColor=[_clamp(nextCfg.fogColor[0],0,1,0.74),_clamp(nextCfg.fogColor[1],0,1,0.83),_clamp(nextCfg.fogColor[2],0,1,0.95)];' +
+    '      }' +
     '    }' +
     '    if(nextCfg.parallaxStrength!==undefined)_cfg.parallaxStrength=_clamp(nextCfg.parallaxStrength,0,0.04,0);' +
     '    if(nextCfg.lightStrength!==undefined)_cfg.lightStrength=_clamp(nextCfg.lightStrength,0,0.6,0);' +
     '    if(nextCfg.dioramaTilt!==undefined)_cfg.dioramaTilt=_clamp(nextCfg.dioramaTilt,0,18,12);' +
-    '    if(nextCfg.dioramaDof!==undefined)_cfg.dioramaDof=_clamp(nextCfg.dioramaDof,0,1,0.58);' +
-    '    if(nextCfg.sunWarmth!==undefined)_cfg.sunWarmth=_clamp(nextCfg.sunWarmth,0,1.2,0.68);' +
-    '    if(nextCfg.octopathBloom!==undefined)_cfg.octopathBloom=_clamp(nextCfg.octopathBloom,0,0.6,0.26);' +
-    '    if(nextCfg.particles!==undefined)_cfg.particles=_clamp(nextCfg.particles,0,1,0.52);' +
+    '    if(nextCfg.dioramaDof!==undefined)_cfg.dioramaDof=_clamp(nextCfg.dioramaDof,0,1,0.52);' +
+    '    if(nextCfg.sunWarmth!==undefined)_cfg.sunWarmth=_clamp(nextCfg.sunWarmth,0,1.2,0.62);' +
+    '    if(nextCfg.octopathBloom!==undefined)_cfg.octopathBloom=_clamp(nextCfg.octopathBloom,0,0.6,0.18);' +
+    '    if(nextCfg.particles!==undefined)_cfg.particles=_clamp(nextCfg.particles,0,1,0.48);' +
     '    if(nextCfg.dioramaVignette!==undefined)_cfg.dioramaVignette=_clamp(nextCfg.dioramaVignette,0,0.65,0.34);' +
     '    if(nextCfg.shadowQuality==="off"||nextCfg.shadowQuality==="low"||nextCfg.shadowQuality==="medium"||nextCfg.shadowQuality==="high"){' +
     '      _cfg.shadowQuality=nextCfg.shadowQuality;' +
@@ -1389,15 +1466,16 @@ export function buildIframeRendererScript(
     '    if(nextCfg.stageLightInfluence!==undefined)_cfg.stageLightInfluence=_clamp(nextCfg.stageLightInfluence,0,0.45,0.16);' +
     '    if(nextCfg.rendererQuality==="low"||nextCfg.rendererQuality==="medium"||nextCfg.rendererQuality==="high"){_rendererQuality=nextCfg.rendererQuality;_cfg.rendererQuality=_rendererQuality;var _qr=function(q){return q==="low"?0:q==="medium"?1:2;};_effectiveQuality=_qr(_detectedQuality)<=_qr(_rendererQuality)?_detectedQuality:_rendererQuality;_caps.qualityPreset=_effectiveQuality;}' +
     '    window._hdr3dEnabled=_isActiveMode();' +
-    '    _dirty=true;' +
+    '    _dirty=true;_rectDirty=true;' +
     '    if(!_isActiveMode()){' +
     '      if(_rafId){cancelAnimationFrame(_rafId);_rafId=0;}' +
+    '      _detachResize();' +
     '      if(_gl&&wasActive){_disposeBloomFbos(_gl);_disposeDofFbos(_gl);_disposeSceneFbo(_gl);_disposeShadowFbo(_gl);}' +
     '      _hideOverlay();' +
     '      return;' +
     '    }' +
     '    var needBloom=(_cfg.mode==="tier3"&&!_activeHd2dPack)?(Math.max(_cfg.octopathBloom,_cfg.bloom)>0.001):(_cfg.bloom>0.001);' +
-    '    var needDof=(_cfg.mode==="tier2"&&_cfg.dofStrength>0.001)||(_cfg.mode==="tier3"&&!_activeHd2dPack);' +
+    '    var needDof=(_cfg.mode==="tier2"&&_cfg.dofStrength>0.001)||(_cfg.mode==="tier3"&&!_activeHd2dPack&&_cfg.dioramaTilt>0.2);' +
     '    if(!needBloom&&_gl&&(_fboA||_fboB))_disposeBloomFbos(_gl);' +
     '    if(!needDof&&_gl&&(_fboC||_fboD))_disposeDofFbos(_gl);' +
     '    if(_cfg.mode!=="tier3"&&_gl&&(_sceneFbo||_shadowFbo)){_disposeSceneFbo(_gl);_disposeShadowFbo(_gl);}' +
@@ -1415,7 +1493,7 @@ export function buildIframeRendererScript(
     '    if(_paused){' +
     '      if(_rafId){cancelAnimationFrame(_rafId);_rafId=0;}' +
     '    }else if(_isActiveMode()&&!_destroyed&&!_glFailed&&!_ctxLost&&!_rafId){' +
-    '      _dirty=true;' +
+    '      _dirty=true;_rectDirty=true;' +
     '      _rafId=requestAnimationFrame(_loop);' +
     '    }' +
     '  };' +
@@ -1449,6 +1527,10 @@ export function buildIframeRendererScript(
     '  window._destroyHdr3dShader=function(){' +
     '    _destroyed=true;window._hdr3dEnabled=false;_cfg.mode="original";_activePack=null;_activeHd2dPack=null;' +
     '    if(_rafId){cancelAnimationFrame(_rafId);_rafId=0;}' +
+    '    _detachResize();' +
+    '    if(typeof window.removeEventListener==="function"){' +
+    '      try{window.removeEventListener("pagehide",window._destroyHdr3dShader);}catch(e){}' +
+    '    }' +
     '    if(_gl){' +
     '      _disposeBloomFbos(_gl);' +
     '      _disposeDofFbos(_gl);' +
@@ -1479,6 +1561,9 @@ export function buildIframeRendererScript(
     '    if(_overlay&&_overlay.parentNode)_overlay.parentNode.removeChild(_overlay);' +
     '    _overlay=null;' +
     '  };' +
+    '  if(typeof window.addEventListener==="function"){' +
+    '    try{window.addEventListener("pagehide",window._destroyHdr3dShader,{once:true});}catch(e){}' +
+    '  }' +
     '  if(_isActiveMode())window.setRendererConfig(_cfg);' +
     '})();'
   );

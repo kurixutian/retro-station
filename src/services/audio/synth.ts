@@ -11,12 +11,12 @@ export class RetroAudioSynth {
   }
 
   init() {
-    if (!this.ctx && typeof window !== 'undefined') {
+    if ((!this.ctx || this.ctx.state === 'closed') && typeof window !== 'undefined') {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (AudioCtx) this.ctx = new AudioCtx();
     }
     if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume();
+      this.ctx.resume().catch(() => {});
     }
   }
 
@@ -30,16 +30,17 @@ export class RetroAudioSynth {
     if (this.muted) return;
     try {
       this.init();
-      if (!this.ctx) return;
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      const now = this.ctx.currentTime;
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
       osc.type = type;
-      osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
-      if (slide) {
-        osc.frequency.exponentialRampToValueAtTime(slide, this.ctx.currentTime + duration);
+      osc.frequency.setValueAtTime(Math.max(0.001, freq), now);
+      if (slide !== null) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(0.001, slide), now + duration);
       }
-      gain.gain.setValueAtTime(vol, this.ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+      gain.gain.setValueAtTime(Math.max(0.001, vol), now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
       osc.connect(gain);
       gain.connect(this.ctx.destination);
       osc.onended = () => {
@@ -48,24 +49,16 @@ export class RetroAudioSynth {
           gain.disconnect();
         } catch {}
       };
-      osc.start();
-      osc.stop(this.ctx.currentTime + duration);
+      osc.start(now);
+      osc.stop(now + duration);
     } catch {
       // Ignore audio policy restrictions before user gesture
     }
   }
 
-  jump() { this.tone(240, 0.13, 'square', 640, 0.05); }
-  laser() { this.tone(920, 0.08, 'sawtooth', 190, 0.05); }
   coin() {
     this.tone(987.77, 0.06, 'square', null, 0.06);
     setTimeout(() => this.tone(1318.51, 0.14, 'square', null, 0.06), 60);
-  }
-  hit() { this.tone(140, 0.18, 'sawtooth', 48, 0.07); }
-  encounter() {
-    this.tone(600, 0.06, 'square', 900, 0.06);
-    setTimeout(() => this.tone(750, 0.06, 'square', 1100, 0.06), 70);
-    setTimeout(() => this.tone(900, 0.14, 'square', 400, 0.06), 140);
   }
   save() {
     this.tone(523.25, 0.06, 'triangle', null, 0.07);

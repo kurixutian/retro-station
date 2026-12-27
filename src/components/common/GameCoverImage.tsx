@@ -8,6 +8,8 @@ interface GameCoverImageProps {
   className?: string;
   imgClassName?: string;
   showBadge?: boolean;
+  /** Optional PATCHED pill rendered at top-right (never colliding with showBadge) */
+  showPatchedBadge?: boolean;
   /** Optional explicit dimensions to reserve layout space and avoid CLS */
   width?: number;
   height?: number;
@@ -20,6 +22,7 @@ export const GameCoverImage: React.FC<GameCoverImageProps> = ({
   className = '',
   imgClassName = '',
   showBadge = false,
+  showPatchedBadge = false,
   width,
   height,
   srcSet,
@@ -28,6 +31,9 @@ export const GameCoverImage: React.FC<GameCoverImageProps> = ({
   const [failedAll, setFailedAll] = useState(false);
   const [cachedUrl, setCachedUrl] = useState<string | null>(null);
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(null);
+  const [idbChecked, setIdbChecked] = useState(false);
+  const [customCoverFailed, setCustomCoverFailed] = useState(false);
+  const [customBoxartFailed, setCustomBoxartFailed] = useState(false);
   const attemptedResolveRef = useRef<string | null>(null);
 
   // Reset cover state whenever the displayed game changes. cachedUrl MUST be
@@ -38,24 +44,50 @@ export const GameCoverImage: React.FC<GameCoverImageProps> = ({
     setFailedAll(false);
     setResolvedSrc(null);
     setCachedUrl(null);
+    setIdbChecked(false);
+    setCustomCoverFailed(false);
+    setCustomBoxartFailed(false);
     attemptedResolveRef.current = null;
   }, [game?.id]);
 
+  // Reset customCover failure flag when the custom cover URL changes
+  useEffect(() => {
+    setCustomCoverFailed(false);
+    setFailedAll(false);
+  }, [game?.customCover]);
+
+  useEffect(() => {
+    setCustomBoxartFailed(false);
+    setFailedAll(false);
+  }, [game?.customBoxart]);
+
   useEffect(() => {
     let active = true;
-    if (game?.id) {
-      idbGet(`cover:${game.id}`)
-        .then((saved) => {
-          if (active && saved && typeof saved === 'string') {
-            setCachedUrl(saved);
-          }
-        })
-        .catch(() => {});
+    if (!game?.id) {
+      setIdbChecked(true);
+      return;
     }
+    // Skip IDB lookup when a valid non-failed customCover is already provided.
+    if (game?.customCover && !customCoverFailed) {
+      setIdbChecked(true);
+      return;
+    }
+    setIdbChecked(false);
+    idbGet(`cover:${game.id}`)
+      .then((saved) => {
+        if (!active) return;
+        if (saved && typeof saved === 'string') {
+          setCachedUrl(saved);
+        }
+        setIdbChecked(true);
+      })
+      .catch(() => {
+        if (active) setIdbChecked(true);
+      });
     return () => {
       active = false;
     };
-  }, [game?.id]);
+  }, [game?.id, game?.customCover, customCoverFailed]);
 
   const urls = useMemo(() => {
     const list = getBoxartUrls(game);
@@ -89,7 +121,31 @@ export const GameCoverImage: React.FC<GameCoverImageProps> = ({
       });
   };
 
-  const currentUrl = game?.customCover || game?.customBoxart || cachedUrl || resolvedSrc || urls[srcIndex];
+  const isPatched = Boolean(
+    showPatchedBadge &&
+      (game?.isPatched || (game?.hasEnhancedCopy && game?.launchMode === 'enhanced'))
+  );
+
+  const customCoverSrc = game?.customCover && !customCoverFailed ? game.customCover : null;
+  const customBoxartSrc =
+    game?.customBoxart &&
+    !customBoxartFailed &&
+    (!customCoverFailed || game.customBoxart !== game.customCover)
+      ? game.customBoxart
+      : null;
+
+  // Wait for idbChecked before firing remote URL guesses.
+  const remoteFallbackUrl = idbChecked ? (resolvedSrc || urls[srcIndex]) : undefined;
+  const currentUrl = customCoverSrc || customBoxartSrc || cachedUrl || remoteFallbackUrl;
+
+  if (!idbChecked && !customCoverSrc && !customBoxartSrc) {
+    return (
+      <div
+        className={`relative w-full h-full bg-[#121216] overflow-hidden select-none ${className}`}
+        aria-hidden="true"
+      />
+    );
+  }
 
   if (!currentUrl || failedAll) {
     const sysLabel = (game?.shortSystem || 'ROM').toUpperCase();
@@ -103,11 +159,15 @@ export const GameCoverImage: React.FC<GameCoverImageProps> = ({
           <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider bg-zinc-900 text-zinc-200 border border-white/15">
             {sysLabel}
           </span>
-          <div className="flex flex-col gap-0.5 w-8 opacity-30" aria-hidden="true">
+          {isPatched ? (
+            <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-black tracking-wide bg-emerald-400/15 text-emerald-200 border border-emerald-300/30">
+              PATCHED
+            </span>
+          ) : <div className="flex flex-col gap-0.5 w-8 opacity-30" aria-hidden="true">
             <div className="h-[2px] rounded-full bg-zinc-400" />
             <div className="h-[2px] rounded-full bg-zinc-400" />
             <div className="h-[2px] rounded-full bg-zinc-400" />
-          </div>
+          </div>}
         </div>
 
         {/* Minimalist inline SVG cartridge silhouette */}
@@ -144,13 +204,28 @@ export const GameCoverImage: React.FC<GameCoverImageProps> = ({
         srcSet={srcSet}
         alt={getGameDisplayTitle(game)}
         onLoad={() => {
-          if (currentUrl && game?.id && currentUrl !== cachedUrl) {
+          if (
+            currentUrl &&
+            game?.id &&
+            currentUrl !== cachedUrl &&
+            currentUrl !== game?.customCover &&
+            currentUrl !== game?.customBoxart &&
+            !currentUrl.startsWith('data:')
+          ) {
             // Persist whatever works (resolver hit or fresh guess URL) so
             // reloads don't re-resolve and cloud sync can propagate it.
             idbPut(`cover:${game.id}`, currentUrl).catch(() => {});
           }
         }}
         onError={() => {
+          if (customCoverSrc && currentUrl === customCoverSrc) {
+            setCustomCoverFailed(true);
+            return;
+          }
+          if (customBoxartSrc && currentUrl === customBoxartSrc) {
+            setCustomBoxartFailed(true);
+            return;
+          }
           if (cachedUrl) {
             setCachedUrl(null);
             if (game?.id) {
@@ -186,6 +261,11 @@ export const GameCoverImage: React.FC<GameCoverImageProps> = ({
       {showBadge && (
         <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#0a0a0c]/90 text-white border border-white/15">
           {game?.shortSystem || 'ROM'}
+        </span>
+      )}
+      {isPatched && (
+        <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md text-[10px] font-mono font-black tracking-wide bg-emerald-950/90 text-emerald-200 border border-emerald-300/40 pointer-events-none">
+          PATCHED
         </span>
       )}
     </div>

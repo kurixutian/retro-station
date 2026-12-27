@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, Trash2, Layers, Camera, X, AlertTriangle, Pencil, ImagePlus, RotateCcw, Wand2, Sparkles, Search, ExternalLink, MoreHorizontal } from 'lucide-react';
+import { Play, Trash2, Layers, X, AlertTriangle, Pencil, ImagePlus, RotateCcw, Wand2, Sparkles, Search, ExternalLink, MoreHorizontal } from 'lucide-react';
 import { Game, SaveSlot, Theme } from '../../types';
 import { GameCoverImage } from '../common/GameCoverImage';
 import { ModalShell } from '../common/ModalShell';
@@ -44,20 +44,32 @@ const processArtworkFile = (file: File): Promise<string> =>
     reader.readAsDataURL(file);
   });
 
+const isValidArtworkUrl = (raw: string): boolean => {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+};
+
 interface SaveSlotsModalProps {
   isOpen: boolean;
   onClose: () => void;
   targetGame: Game | null;
-  activeGame: Game | null;
   currentView: string;
   theme?: Theme;
   savesByGameId: Record<string, SaveSlot[]>;
   launchGame: (game: Game) => void;
-  exportBatterySave: (game: Game, format: 'sav' | 'srm') => void;
   deleteRom: (gameId: string) => void;
-  loadStateFromGameSlot: (game: Game, slotNum: number) => void;
+  loadStateFromGameSlot: (game: Game, slotNum: number) => void | Promise<void>;
   saveStateToGameSlot: (game: Game, slotNum: number) => void | Promise<void>;
-  deleteGameSlot: (gameId: string, slotNum: number) => void;
+  deleteGameSlot: (gameId: string, slotNum: number) => void | Promise<void>;
   slotNames?: Record<number, string>;
   onRenameSlot?: (slotNum: number, name: string) => void;
   onRenameGame?: (gameId: string, newTitle: string) => void;
@@ -80,7 +92,7 @@ const emptySlot = (n: number): SaveSlot => ({
 const buildSlots = (gameSlots: SaveSlot[]): SaveSlot[] => {
   const used = gameSlots.filter((s) => !s.empty).length;
   return used >= gameSlots.length && gameSlots.length > 0
-    ? [...gameSlots, emptySlot(gameSlots.length + 1)]
+    ? [...gameSlots, emptySlot(Math.max(0, ...gameSlots.map((s) => s.slot)) + 1)]
     : gameSlots;
 };
 
@@ -88,12 +100,10 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
   isOpen,
   onClose,
   targetGame,
-  activeGame,
   currentView,
   theme,
   savesByGameId,
   launchGame,
-  exportBatterySave,
   deleteRom,
   loadStateFromGameSlot,
   saveStateToGameSlot,
@@ -125,9 +135,21 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
   const [artCustomUrl, setArtCustomUrl] = useState('');
   const [manageMenuOpen, setManageMenuOpen] = useState(false);
   const [profileMatch, setProfileMatch] = useState<ResolvedRuntimeEnhancement | null>(null);
+  const [busySlot, setBusySlot] = useState<number | null>(null);
   const artInputRef = useRef<HTMLInputElement | null>(null);
   const packInputRef = useRef<HTMLInputElement | null>(null);
   const manageMenuRef = useRef<HTMLDivElement | null>(null);
+  const skipBlurCommitRef = useRef(false);
+
+  const runSlotAction = async (slotNum: number, fn: () => void | Promise<void>) => {
+    if (busySlot !== null) return;
+    setBusySlot(slotNum);
+    try {
+      await fn();
+    } finally {
+      setBusySlot(null);
+    }
+  };
 
   useEffect(() => {
     if (!isOpen || !targetGame?.real) {
@@ -222,11 +244,30 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (confirmAction) setConfirmAction(null);
+        else if (confirmDeleteSlot !== null) setConfirmDeleteSlot(null);
+        else if (artPickerOpen) setArtPickerOpen(false);
+        else if (editingGameTitle) {
+          setEditingGameTitle(false);
+          setGameTitleEditValue('');
+        } else if (confirmDeleteRom) setConfirmDeleteRom(false);
+        else if (manageMenuOpen) setManageMenuOpen(false);
+        else onClose();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [
+    isOpen,
+    onClose,
+    confirmAction,
+    confirmDeleteSlot,
+    artPickerOpen,
+    editingGameTitle,
+    confirmDeleteRom,
+    manageMenuOpen,
+  ]);
 
   if (!isOpen || !targetGame) return null;
 
@@ -234,6 +275,12 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
 
   const commitRename = (slotNum: number) => {
     onRenameSlot?.(slotNum, editValue.trim());
+    setEditingSlot(null);
+    setEditValue('');
+  };
+
+  const cancelRename = () => {
+    skipBlurCommitRef.current = true;
     setEditingSlot(null);
     setEditValue('');
   };
@@ -645,6 +692,7 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
                     </span>
                     <button
                       onClick={() => {
+                        skipBlurCommitRef.current = false;
                         setEditingSlot(slotObj.slot);
                         setEditValue(customName || '');
                       }}
@@ -666,12 +714,21 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
                       value={editValue}
                       onChange={(e) => setEditValue(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === 'Escape') {
+                        if (e.key === 'Enter') {
                           e.stopPropagation();
                           commitRename(slotObj.slot);
+                        } else if (e.key === 'Escape') {
+                          e.stopPropagation();
+                          cancelRename();
                         }
                       }}
-                      onBlur={() => commitRename(slotObj.slot)}
+                      onBlur={() => {
+                        if (skipBlurCommitRef.current) {
+                          skipBlurCommitRef.current = false;
+                          return;
+                        }
+                        commitRename(slotObj.slot);
+                      }}
                       placeholder="Slot name"
                       aria-label={`Name for slot ${slotObj.slot}`}
                       className={`w-full mt-0.5 px-1.5 py-0.5 rounded border text-[11px] font-bold outline-none accent-focus ${
@@ -695,27 +752,29 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
                 <div className="flex items-center gap-1.5 shrink-0">
                   {isCompactInGame && initialMode === 'save' ? (
                     <button
+                      disabled={busySlot !== null}
                       onClick={() => {
                         if (slotObj.empty) {
-                          saveStateToGameSlot(targetGame, slotObj.slot);
+                          void runSlotAction(slotObj.slot, () => saveStateToGameSlot(targetGame, slotObj.slot));
                         } else {
                           setConfirmAction({ type: 'overwrite', slot: slotObj.slot });
                         }
                       }}
-                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition tactile-btn ${theme?.accentBg || 'accent-bg'}`}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition tactile-btn disabled:opacity-50 disabled:cursor-not-allowed ${theme?.accentBg || 'accent-bg'}`}
                     >
-                      {slotObj.empty ? 'Save' : 'Overwrite'}
+                      {busySlot === slotObj.slot ? 'Saving...' : slotObj.empty ? 'Save' : 'Overwrite'}
                     </button>
                   ) : !slotObj.empty ? (
                     <button
+                      disabled={busySlot !== null}
                       onClick={() => {
                         if (currentView === 'ingame') {
                           setConfirmAction({ type: 'load', slot: slotObj.slot });
                         } else {
-                          loadStateFromGameSlot(targetGame, slotObj.slot);
+                          void runSlotAction(slotObj.slot, () => loadStateFromGameSlot(targetGame, slotObj.slot));
                         }
                       }}
-                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition tactile-btn flex items-center gap-1 ${theme?.accentBg || 'accent-bg'}`}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition tactile-btn flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed ${theme?.accentBg || 'accent-bg'}`}
                     >
                       <Play className="w-3 h-3 fill-current" />
                       <span>{currentView === 'home' ? 'Play State' : 'Load'}</span>
@@ -730,8 +789,9 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
 
                   {!slotObj.empty && (
                     <button
+                      disabled={busySlot !== null}
                       onClick={() => setConfirmDeleteSlot(slotObj.slot)}
-                      className={`p-1.5 rounded-lg tactile-btn transition ${
+                      className={`p-1.5 rounded-lg tactile-btn transition disabled:opacity-50 disabled:cursor-not-allowed ${
                         theme?.isLight
                           ? 'bg-stone-200 hover:bg-rose-100 text-rose-600 border border-stone-300'
                           : 'bg-zinc-800 hover:bg-rose-500/30 text-rose-400'
@@ -772,13 +832,17 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
             </p>
             <div className="flex items-center gap-2 pt-1">
               <button
+                disabled={busySlot !== null}
                 onClick={() => {
                   const { type, slot: n } = confirmAction;
                   setConfirmAction(null);
-                  if (type === 'load') loadStateFromGameSlot(targetGame, n);
-                  else saveStateToGameSlot(targetGame, n);
+                  if (type === 'load') {
+                    void runSlotAction(n, () => loadStateFromGameSlot(targetGame, n));
+                  } else {
+                    void runSlotAction(n, () => saveStateToGameSlot(targetGame, n));
+                  }
                 }}
-                className="flex-1 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs tactile-btn"
+                className="flex-1 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xs tactile-btn"
               >
                 {confirmAction.type === 'load' ? 'Load State' : 'Overwrite'}
               </button>
@@ -812,12 +876,13 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
             </p>
             <div className="flex items-center gap-2 pt-1">
               <button
+                disabled={busySlot !== null}
                 onClick={() => {
                   const n = confirmDeleteSlot;
                   setConfirmDeleteSlot(null);
-                  deleteGameSlot(targetGame.id, n);
+                  void runSlotAction(n, () => deleteGameSlot(targetGame.id, n));
                 }}
-                className="flex-1 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black text-xs tactile-btn"
+                className="flex-1 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-black text-xs tactile-btn"
               >
                 Delete Slot
               </button>
@@ -999,7 +1064,12 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
                   onChange={(e) => setArtCustomUrl(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && artCustomUrl.trim()) {
-                      onChangeArtwork?.(targetGame.id, artCustomUrl.trim());
+                      const u = artCustomUrl.trim();
+                      if (!isValidArtworkUrl(u)) {
+                        showToast?.('Artwork URL must use http://, https://, or a PNG/JPEG/WebP/GIF data URL');
+                        return;
+                      }
+                      onChangeArtwork?.(targetGame.id, u);
                       setArtRefreshKey((k) => k + 1);
                       setArtPickerOpen(false);
                     } else if (e.key === 'Escape') {
@@ -1016,10 +1086,10 @@ export const SaveSlotsModal: React.FC<SaveSlotsModalProps> = ({
                   }`}
                 />
                 <button
-                  disabled={!artCustomUrl.trim()}
+                  disabled={!isValidArtworkUrl(artCustomUrl)}
                   onClick={() => {
                     const u = artCustomUrl.trim();
-                    if (!u) return;
+                    if (!isValidArtworkUrl(u)) return;
                     onChangeArtwork?.(targetGame.id, u);
                     setArtRefreshKey((k) => k + 1);
                     setArtPickerOpen(false);

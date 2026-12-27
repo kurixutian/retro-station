@@ -8,9 +8,9 @@ const DEVICE_ID_KEY = 'retro_device_id';
 
 const SETTINGS_SYNC_KEYS: string[] = [
   'retro_theme',
+  'retro_accent',
   'retro_shaders',
   'retro_haptics',
-  'retro_sync_roms',
   'retro_pad_opacity',
   'retro_pad_layout',
   'retro_pad_layout_portrait',
@@ -50,8 +50,10 @@ export function collectSettingsSnapshot(): Record<string, string> {
   return snap;
 }
 
-export function applySettingsSnapshot(snapshot: any): boolean {
-  if (!snapshot || typeof snapshot !== 'object') return false;
+export function applySettingsSnapshotDetailed(snapshot: any): { valid: boolean; changed: boolean } {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return { valid: false, changed: false };
+  }
   let changed = false;
   try {
     for (const k of SETTINGS_SYNC_KEYS) {
@@ -64,7 +66,11 @@ export function applySettingsSnapshot(snapshot: any): boolean {
       }
     }
   } catch {}
-  return changed;
+  return { valid: true, changed };
+}
+
+export function applySettingsSnapshot(snapshot: any): boolean {
+  return applySettingsSnapshotDetailed(snapshot).changed;
 }
 
 export function isRomSyncEnabled(): boolean {

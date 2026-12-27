@@ -75,6 +75,8 @@ public class MainActivity extends BridgeActivity {
                                 String display = name != null ? name : "Selected folder";
                                 saveSessions.put(sid, new SaveSession(new BufferedOutputStream(os, 65536), null, display));
                                 payload = sid;
+                            } else {
+                                payload = "ERR:Open returned null";
                             }
                         } catch (Exception e) {
                             payload = "ERR:" + (e.getMessage() != null ? e.getMessage() : "Open failed");
@@ -115,7 +117,7 @@ public class MainActivity extends BridgeActivity {
                 @JavascriptInterface
                 public String beginDownloadsSave(String fileName, String mimeType) {
                     try {
-                        String safeName = (fileName == null || fileName.trim().isEmpty()) ? "export.bin" : fileName.trim();
+                        String safeName = sanitizeFileName(fileName);
                         String safeMime = (mimeType == null || mimeType.trim().isEmpty()) ? "application/octet-stream" : mimeType.trim();
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             ContentResolver resolver = getContentResolver();
@@ -150,13 +152,24 @@ public class MainActivity extends BridgeActivity {
                 @JavascriptInterface
                 public void pickSaveDestination(String callbackId, String fileName, String mimeType) {
                     runOnUiThread(() -> {
+                        if (pendingPickerCallbackId != null) {
+                            notifyPickerResult(callbackId, "ERR:File picker already active");
+                            return;
+                        }
+                        String safeName = sanitizeFileName(fileName);
                         pendingPickerCallbackId = callbackId;
-                        pendingPickerFileName = fileName;
+                        pendingPickerFileName = safeName;
                         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                         intent.addCategory(Intent.CATEGORY_OPENABLE);
                         intent.setType((mimeType == null || mimeType.isEmpty()) ? "application/octet-stream" : mimeType);
-                        intent.putExtra(Intent.EXTRA_TITLE, fileName);
-                        createDocLauncher.launch(intent);
+                        intent.putExtra(Intent.EXTRA_TITLE, safeName);
+                        try {
+                            createDocLauncher.launch(intent);
+                        } catch (Exception e) {
+                            pendingPickerCallbackId = null;
+                            pendingPickerFileName = null;
+                            notifyPickerResult(callbackId, "ERR:" + (e.getMessage() != null ? e.getMessage() : "Could not launch picker"));
+                        }
                     });
                 }
 
@@ -204,6 +217,48 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static String sanitizeFileName(String fileName) {
+        if (fileName == null) return "export.bin";
+        String s = fileName.trim();
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7F || c == '/' || c == '\\') continue;
+            sb.append(c);
+        }
+        s = sb.toString().replace("..", "");
+        while (s.startsWith(".")) {
+            s = s.substring(1);
+        }
+        s = s.trim();
+        return s.isEmpty() ? "export.bin" : s;
+    }
+
+    private void notifyPickerResult(String callbackId, String payload) {
+        if (callbackId == null || getBridge() == null || getBridge().getWebView() == null) return;
+        getBridge().getWebView().post(() ->
+            getBridge().getWebView().evaluateJavascript(
+                "window.__retroFilePickerDone && window.__retroFilePickerDone(" +
+                    org.json.JSONObject.quote(callbackId) + "," +
+                    org.json.JSONObject.quote(payload) + ")",
+                null
+            )
+        );
+    }
+
+    @Override
+    public void onDestroy() {
+        for (String sid : saveSessions.keySet()) {
+            SaveSession session = saveSessions.remove(sid);
+            if (session == null) continue;
+            try { session.stream.close(); } catch (Exception ignored) {}
+            if (session.mediaUri != null) {
+                try { getContentResolver().delete(session.mediaUri, null, null); } catch (Exception ignored) {}
+            }
+        }
+        super.onDestroy();
+    }
+
     @Override
     public void onResume() {
         super.onResume();
@@ -224,7 +279,12 @@ public class MainActivity extends BridgeActivity {
 
         WindowCompat.setDecorFitsSystemWindows(window, false);
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            window.setAttributes(lp);
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;

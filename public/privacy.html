@@ -3,26 +3,148 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
   <title>Privacy Policy - Retro Station</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 700px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #222; }
-    h1, h2 { color: #111; }
+    :root {
+      color-scheme: dark light;
+      --bg: #09090b;
+      --surface: #18181b;
+      --border: #27272a;
+      --text: #e4e4e7;
+      --muted: #a1a1aa;
+      --heading: #fafafa;
+      --accent: #38bdf8;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f8fafc;
+        --surface: #ffffff;
+        --border: #e2e8f0;
+        --text: #1e293b;
+        --muted: #475569;
+        --heading: #0f172a;
+        --accent: #0284c7;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 32px 20px 56px;
+      line-height: 1.65;
+      background: var(--bg);
+      color: var(--text);
+    }
+    main {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 28px 24px;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 1.85rem;
+      color: var(--heading);
+    }
+    .updated {
+      margin: 0 0 24px;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    h2 {
+      margin: 28px 0 10px;
+      font-size: 1.2rem;
+      color: var(--heading);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+    }
+    p, li { margin: 0 0 12px; }
+    ul { padding-left: 20px; margin: 0 0 12px; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.9em;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(148, 163, 184, 0.16);
+    }
+    .callout {
+      padding: 14px 16px;
+      border-left: 3px solid var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+      border-radius: 0 8px 8px 0;
+      margin: 14px 0;
+    }
+    @media (max-width: 520px) {
+      body { padding: 16px 12px 40px; }
+      main { padding: 20px 16px; }
+    }
   </style>
 </head>
 <body>
-  <h1>Privacy Policy</h1>
-  <p>Last updated: November 2026</p>
+  <main>
+    <h1>Privacy Policy</h1>
+    <p class="updated">Last updated: December 2026</p>
 
-  <h2>1. Information We Collect</h2>
-  <p>When you sign in with Google, we only receive your basic profile information: your name, email address, and profile picture.</p>
+    <p>
+      Retro Station is designed to run locally on your device. You can use the emulator and manage
+      your game library without creating an account or connecting to any cloud service.
+    </p>
 
-  <h2>2. How We Use Information</h2>
-  <p>We use this information solely to authenticate your account and identify you inside the app. We do not sell, rent, or share your personal data with third parties.</p>
+    <h2>1. Local Storage on Your Device</h2>
+    <p>All emulator data stays on your device unless you explicitly enable cloud sync:</p>
+    <ul>
+      <li><strong>IndexedDB &amp; localStorage:</strong> Stores imported ROM files, battery saves, save states, settings, controller configurations, library metadata, and cached box artwork.</li>
+      <li><strong>Optional Android Backup Folder:</strong> If you select a folder via the Android Storage Access Framework (SAF), Retro Station reads and writes backup files only inside the folder you authorize.</li>
+    </ul>
 
-  <h2>3. Data Deletion</h2>
-  <p>You can revoke access at any time from your Google Account permissions page, or contact us to delete your account data.</p>
+    <h2>2. Google Sign-In &amp; Google Drive Cloud Sync (Optional)</h2>
+    <p>
+      If you choose to sign in with Google, Retro Station requests only the minimum permissions
+      needed to authenticate your session and sync your emulator data:
+    </p>
+    <ul>
+      <li><strong>Basic profile information:</strong> Your <code>name</code>, <code>email</code> address, and <code>picture</code>, used solely to display and identify your signed-in account inside the app.</li>
+      <li><strong>Google Drive App Data scope (<code>drive.appdata</code>):</strong> Stores save states, battery saves, app settings, library metadata, and (only if you enable it) ROM binaries solely inside your private Google Drive hidden app data folder. Retro Station cannot browse, read, or modify other files in your Google Drive.</li>
+    </ul>
+    <p>We do not sell, rent, advertise with, or share your personal data or synced files with third parties.</p>
 
-  <h2>4. Contact</h2>
-  <p>For privacy questions, contact the developer via the email listed on the Google OAuth consent screen.</p>
+    <div class="callout">
+      <strong>Google API Services User Data Policy (Limited Use):</strong>
+      Retro Station's use and transfer to any other app of information received from Google APIs
+      will adhere to the
+      <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>,
+      including the Limited Use requirements.
+    </div>
+
+    <h2>3. Third-Party External Network Requests</h2>
+    <p>
+      When online, Retro Station may make standard HTTPS requests to external services to support
+      core functionality. Those services may receive your IP address and standard HTTP request
+      headers under their own privacy policies:
+    </p>
+    <ul>
+      <li><strong>EmulatorJS CDN (<code>cdn.emulatorjs.org</code>):</strong> Downloads Libretro emulation cores and runtime assets on demand.</li>
+      <li><strong>Boxart lookups:</strong> Queries public game art catalogs including Libretro/GitHub thumbnails, LaunchBox, Wikimedia/Wikipedia, and the Internet Archive when fetching cover art for games in your library.</li>
+      <li><strong>App update checks (<code>api.github.com</code>):</strong> Checks GitHub Releases for newer versions of Retro Station.</li>
+      <li><strong>Google Fonts:</strong> Loads web fonts (<code>fonts.googleapis.com</code> / <code>fonts.gstatic.com</code>) for the user interface.</li>
+    </ul>
+
+    <h2>4. Data Control &amp; Deletion</h2>
+    <ul>
+      <li><strong>Local data:</strong> You can delete games, saves, states, or clear all site/app storage at any time from your browser or Android app settings.</li>
+      <li><strong>Google account &amp; Drive data:</strong> You can disconnect Google Drive inside the app, remove Retro Station's hidden app data from Google Drive settings (<em>Settings &rarr; Manage apps &rarr; Retro Station &rarr; Delete hidden app data</em>), or revoke OAuth access at any time from your Google Account permissions page.</li>
+    </ul>
+
+    <h2>5. Contact</h2>
+    <p>
+      For privacy questions or data deletion requests, open an issue or contact the developer via
+      <a href="https://github.com/kurixutian/retro-station" target="_blank" rel="noopener noreferrer">https://github.com/kurixutian/retro-station</a>
+      or use the support email listed on the Google OAuth consent screen.
+    </p>
+  </main>
 </body>
 </html>

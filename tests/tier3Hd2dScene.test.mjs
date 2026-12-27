@@ -279,13 +279,18 @@ function createTier3MockEnv({ webgl2 = true } = {}) {
     pixelStorei: () => {},
     texParameteri: (_target, pname, param) => {
       if (boundTex && (pname === 0x2801 || pname === 0x2800)) {
-        stats.texFilters.set(boundTex.id, param);
+        stats.texFilters.set(boundTex.id, { w: boundTex.w, h: boundTex.h, filter: param });
       }
     },
     texImage2D: (_t, _l, _if, w, h) => {
       if (boundTex && typeof w === 'number' && typeof h === 'number') {
         boundTex.w = w;
         boundTex.h = h;
+        const entry = stats.texFilters.get(boundTex.id);
+        if (entry) {
+          entry.w = w;
+          entry.h = h;
+        }
       }
     },
     texSubImage2D: () => {},
@@ -426,14 +431,12 @@ test('Iframe WebGL2 Tier 3 pipeline renders 3D scene + shadow map, preserves NEA
   // Verify 64x64 material atlas & 64x32 sprite atlas both use gl.NEAREST (0x2600)
   let foundAtlasNearest = false;
   let foundSpriteNearest = false;
-  for (const [, flt] of env.stats.texFilters.entries()) {
-    if (flt === env.gl.NEAREST) {
-      foundAtlasNearest = true;
-      foundSpriteNearest = true;
-    }
+  for (const { w, h, filter } of env.stats.texFilters.values()) {
+    if (w === 64 && h === 64 && filter === env.gl.NEAREST) foundAtlasNearest = true;
+    if (w === 64 && h === 32 && filter === env.gl.NEAREST) foundSpriteNearest = true;
   }
-  assert.equal(foundAtlasNearest, true);
-  assert.equal(foundSpriteNearest, true);
+  assert.equal(foundAtlasNearest, true, 'expected 64x64 material atlas to use gl.NEAREST');
+  assert.equal(foundSpriteNearest, true, 'expected 64x32 sprite atlas to use gl.NEAREST');
 
   // 5. Shadow quality scaling: high (2048) -> low (512) -> off (0, shadow FBO disposed)
   env.advanceFrame();

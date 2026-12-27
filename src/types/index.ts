@@ -19,6 +19,7 @@ export interface Game {
   makerCode?: string;
   revisionLabel?: string;
   hasRtc?: boolean;
+  isPatched?: boolean;
   launchMode?: 'original' | 'enhanced';
   enhancedFileName?: string;
   enhancedCrc32?: string;
@@ -38,15 +39,6 @@ export interface SaveSlot {
   stateData: any | null;
 }
 
-export interface ShadersState {
-  scanlines: boolean;
-  curvature: boolean;
-  vignette: boolean;
-  gbGrid: boolean;
-  bloom: boolean;
-  amoled: boolean;
-}
-
 export interface Theme {
   id: string;
   name: string;
@@ -62,10 +54,6 @@ export interface Theme {
   accentBorder: string;
   accentSoft: string;
   focusRing: string;
-  dpadBg: string;
-  btnA: string;
-  btnB: string;
-  btnXY: string;
   hex: string;
 }
 

@@ -36,3 +36,6 @@ android/app/build/
 android/app/release/
 android/capacitor-cordova-android-plugins/
 android/app/src/main/assets/public/
+google-services.json
+*.p12
+*.pem

@@ -57,7 +57,7 @@ const GameCardInner: React.FC<GameCardProps> = ({
       <div className={`relative aspect-square rounded-lg overflow-hidden border ${
         theme.isLight ? 'bg-[#eae6dd] border-[#cfcac0]' : 'bg-[#0a0a0c] border-[#222227]'
       }`}>
-        <GameCoverImage game={game} imgClassName="group-hover:scale-[1.02] transition-transform duration-200" />
+        <GameCoverImage game={game} showPatchedBadge imgClassName="group-hover:scale-[1.02] transition-transform duration-200" />
 
         {/* Favorite Star Toggle (subtly visible on touch, hover-revealed on desktop) */}
         {onToggleFavorite && (

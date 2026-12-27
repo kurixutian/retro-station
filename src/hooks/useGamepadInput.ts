@@ -5,6 +5,7 @@ interface UseGamepadInputOptions {
   isActive: boolean;
   onButtonDown: (name: string) => void;
   onButtonUp: (name: string) => void;
+  onToggleMenu?: () => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -12,49 +13,59 @@ export function useGamepadInput({
   isActive,
   onButtonDown,
   onButtonUp,
+  onToggleMenu,
   onShowToast
 }: UseGamepadInputOptions) {
   const prevButtonsRef = useRef<Record<string, boolean>>({});
+  const prevGuideRef = useRef(false);
 
   useEffect(() => {
     let animId = 0;
 
-    const hasConnectedGamepad = () => {
+    const getConnectedGamepad = (): Gamepad | null => {
       try {
-        const list = navigator.getGamepads ? navigator.getGamepads() : [];
-        return Boolean(list && (list[0] || list[1] || list[2] || list[3]));
+        const list = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
+        return list.find((g): g is Gamepad => Boolean(g && g.connected && g.buttons.length > 0)) || null;
       } catch {
-        return false;
+        return null;
       }
+    };
+
+    const hasConnectedGamepad = () => Boolean(getConnectedGamepad());
+
+    const releaseAllButtons = () => {
+      for (const key of Object.keys(prevButtonsRef.current)) {
+        if (prevButtonsRef.current[key]) {
+          onButtonUp(key);
+        }
+      }
+      prevButtonsRef.current = {};
+      prevGuideRef.current = false;
     };
 
     const pollGamepads = () => {
       animId = 0;
       if (!isActive) return;
-      const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
-      const gp = gamepads[0] || gamepads[1] || gamepads[2] || gamepads[3];
+      const gp = getConnectedGamepad();
       if (!gp) {
-        for (const key of Object.keys(prevButtonsRef.current)) {
-          if (prevButtonsRef.current[key]) {
-            onButtonUp(key);
-          }
-        }
-        prevButtonsRef.current = {};
+        releaseAllButtons();
         return;
       }
 
       const btn = (idx: number) => Boolean(gp.buttons[idx]?.pressed);
       const axis = (idx: number) => gp.axes[idx] || 0;
 
+      // W3C Standard Gamepad layout aligned with src/constants/controls.ts:
+      // East (1) -> A, South (0) -> B, North (3) -> X, West (2) -> Y
       const curState: Record<string, boolean> = {
         up: btn(12) || axis(1) < -0.45,
         down: btn(13) || axis(1) > 0.45,
         left: btn(14) || axis(0) < -0.45,
         right: btn(15) || axis(0) > 0.45,
-        actionA: btn(0),
-        actionB: btn(1),
-        actionX: btn(2),
-        actionY: btn(3),
+        actionA: btn(1),
+        actionB: btn(0),
+        actionX: btn(3),
+        actionY: btn(2),
         btnL: btn(4),
         btnR: btn(5),
         select: btn(8),
@@ -71,6 +82,13 @@ export function useGamepadInput({
         }
       }
       prevButtonsRef.current = curState;
+
+      const guideDown = btn(16);
+      if (guideDown && !prevGuideRef.current && onToggleMenu) {
+        onToggleMenu();
+      }
+      prevGuideRef.current = guideDown;
+
       animId = requestAnimationFrame(pollGamepads);
     };
 
@@ -90,9 +108,12 @@ export function useGamepadInput({
 
     const handleGamepadDisconnected = () => {
       onShowToast('Gamepad Disconnected');
-      if (!hasConnectedGamepad() && animId) {
-        cancelAnimationFrame(animId);
-        animId = 0;
+      if (!hasConnectedGamepad()) {
+        releaseAllButtons();
+        if (animId) {
+          cancelAnimationFrame(animId);
+          animId = 0;
+        }
       }
     };
 
@@ -108,12 +129,7 @@ export function useGamepadInput({
         cancelAnimationFrame(animId);
         animId = 0;
       }
-      for (const key of Object.keys(prevButtonsRef.current)) {
-        if (prevButtonsRef.current[key]) {
-          onButtonUp(key);
-        }
-      }
-      prevButtonsRef.current = {};
+      releaseAllButtons();
     };
-  }, [isActive, onButtonDown, onButtonUp, onShowToast]);
+  }, [isActive, onButtonDown, onButtonUp, onToggleMenu, onShowToast]);
 }

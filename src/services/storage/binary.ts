@@ -22,6 +22,24 @@ export function uint8ArrayToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+const MAX_JSON_ARRAY_REPAIR_BYTES = 16 * 1024 * 1024;
+
+function isLikelyJsonNumberArrayPrefix(bytes: Uint8Array): boolean {
+  const limit = Math.min(bytes.length - 1, 32);
+  let sawDigit = false;
+  for (let i = 1; i < limit; i++) {
+    const b = bytes[i];
+    if (b >= 0x30 && b <= 0x39) {
+      sawDigit = true;
+    } else if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d || b === 0x2c) {
+      continue;
+    } else {
+      return false;
+    }
+  }
+  return sawDigit;
+}
+
 export function normalizeBinaryData(val: any): Uint8Array | null {
   if (!val) return null;
   let bytes: Uint8Array | null = null;
@@ -56,7 +74,11 @@ export function normalizeBinaryData(val: any): Uint8Array | null {
     }
   } else if (typeof val === 'object') {
     if (typeof val.base64 === 'string') {
-      return base64ToUint8Array(val.base64);
+      try {
+        return base64ToUint8Array(val.base64);
+      } catch {
+        return null;
+      }
     }
     if (val.buffer instanceof ArrayBuffer) {
       bytes = new Uint8Array(val.buffer, val.byteOffset || 0, val.byteLength || val.buffer.byteLength);
@@ -75,8 +97,9 @@ export function normalizeBinaryData(val: any): Uint8Array | null {
   if (
     bytes &&
     bytes.length > 4 &&
+    bytes.length <= MAX_JSON_ARRAY_REPAIR_BYTES &&
     ((bytes[0] === 0x7b && bytes[1] === 0x22 && bytes[2] === 0x30 && bytes[3] === 0x22 && bytes[4] === 0x3a) ||
-      (bytes[0] === 0x5b && bytes[bytes.length - 1] === 0x5d))
+      (bytes[0] === 0x5b && bytes[bytes.length - 1] === 0x5d && isLikelyJsonNumberArrayPrefix(bytes)))
   ) {
     try {
       const parsed = JSON.parse(new TextDecoder().decode(bytes));

@@ -266,14 +266,6 @@ html.light :focus-visible {
   transform: translate3d(0, 1.5px, 0) scale(0.98);
 }
 
-.dpad-cross {
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-}
-
 .dpad-arm {
   contain: layout style;
   will-change: transform;
@@ -303,14 +295,6 @@ html.light :focus-visible {
     transparent 1px,
     transparent 3px
   );
-}
-
-.binder-page {
-  box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.4), 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-.binder-slot {
-  box-shadow: inset 0 3px 6px rgba(0, 0, 0, 0.75), 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 @keyframes crtPowerOff {
@@ -409,21 +393,6 @@ html.light .hero-deck-card {
   backface-visibility: hidden;
 }
 
-@keyframes featuredSwap {
-  from {
-    opacity: 0;
-    transform: translateY(5px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-.featured-swap {
-  animation: featuredSwap var(--duration-fast) var(--ease-standard) both;
-}
-
 /* ── Modal enter/exit ── */
 @keyframes modalIn {
   from {
@@ -487,24 +456,6 @@ html.light .hero-deck-card {
   animation-name: modalOutPop;
 }
 
-@keyframes ambientBackdropDrift {
-  0% {
-    transform: scale(1.10) translate3d(-1.5%, -1.5%, 0);
-  }
-  50% {
-    transform: scale(1.16) translate3d(1.5%, 1.5%, 0);
-  }
-  100% {
-    transform: scale(1.10) translate3d(-1.5%, -1.5%, 0);
-  }
-}
-
-.ambient-backdrop-pan {
-  animation: ambientBackdropDrift 28s ease-in-out infinite;
-  will-change: transform;
-  backface-visibility: hidden;
-}
-
 /* ── Realistic Hardware Game Boy Controls ── */
 .gb-dpad-base {
   /* Clean invisible hit container; the physical cross arms create the real shape */
@@ -538,18 +489,6 @@ html.light .hero-deck-card {
 .gb-action-dome {
   background: radial-gradient(circle at 38% 32%, #a82a72 0%, #8d1d5c 45%, #63123f 85%, #470d2c 100%);
   box-shadow: inset 0 2px 3px rgba(255, 255, 255, 0.35), inset 0 -3px 4px rgba(0, 0, 0, 0.55), 0 6px 14px -1px rgba(0, 0, 0, 0.75);
-}
-
-html[data-theme="atomic"] .gb-action-dome {
-  background: radial-gradient(circle at 38% 32%, #5eead4 0%, #14b8a6 45%, #0f766e 85%, #115e59 100%);
-}
-
-html[data-theme="famicom"] .gb-action-dome {
-  background: radial-gradient(circle at 38% 32%, #fb7185 0%, #e11d48 45%, #9f1239 85%, #881337 100%);
-}
-
-html[data-theme="silver"] .gb-action-dome {
-  background: radial-gradient(circle at 38% 32%, #fb923c 0%, #f97316 45%, #c2410c 85%, #9a3412 100%);
 }
 
 .gb-action-dome:active,
@@ -602,36 +541,6 @@ html[data-theme="silver"] .gb-action-dome {
     transparent 2.4px
   );
   background-size: 7px 7px;
-  pointer-events: none;
-}
-
-[data-skin="gba"] .console-speaker-wide {
-  width: 49px;
-  height: 28px;
-  background-image: radial-gradient(
-    circle,
-    rgba(0, 0, 0, 0.92) 1.5px,
-    rgba(255, 255, 255, 0.07) 2px,
-    transparent 2.4px
-  );
-  background-size: 7px 7px;
-  pointer-events: none;
-}
-
-[data-skin="gb"] .gb-speaker-slots {
-  width: 46px;
-  height: 26px;
-  transform: rotate(-28deg);
-  background: repeating-linear-gradient(
-    90deg,
-    rgba(0, 0, 0, 0.9) 0px,
-    rgba(0, 0, 0, 0.9) 3px,
-    rgba(255, 255, 255, 0.07) 3px,
-    rgba(255, 255, 255, 0.07) 4px,
-    transparent 4px,
-    transparent 8px
-  );
-  border-radius: 3px;
   pointer-events: none;
 }
 
@@ -740,10 +649,8 @@ html[data-theme="silver"] .gb-action-dome {
 
 @media (prefers-reduced-motion: reduce) {
   .hero-art-pan,
-  .ambient-backdrop-pan,
   .crt-power-off,
   .crt-power-on,
-  .featured-swap,
   .modal-in,
   .modal-pop,
   .modal-out,
@@ -764,8 +671,7 @@ html[data-theme="silver"] .gb-action-dome {
 }
 
 /* User toggle for continuous motion effects (independent of OS setting) */
-html.reduce-motion .hero-art-pan,
-html.reduce-motion .ambient-backdrop-pan {
+html.reduce-motion .hero-art-pan {
   animation: none !important;
   transform: none !important;
 }

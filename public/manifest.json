@@ -10,7 +10,7 @@
     "standalone",
     "window-controls-overlay"
   ],
-  "orientation": "portrait",
+  "orientation": "any",
   "background_color": "#09090b",
   "theme_color": "#09090b",
   "categories": [
@@ -27,12 +27,6 @@
     {
       "src": "./icon-512.png",
       "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "./icon.png",
-      "sizes": "2000x2000",
       "type": "image/png",
       "purpose": "any"
     },

@@ -5,32 +5,24 @@
  */
 
 import { applyXdeltaPatch } from './xdeltaPatcher.ts';
+import {
+  computeCrc32,
+  formatCrc32Hex,
+  MAX_PATCHED_ROM_BYTES,
+  readVarInt,
+  type PatchResult,
+  type PatchApplyOptions,
+} from './patchCommon.ts';
 
-export const MAX_PATCHED_ROM_BYTES = 512 * 1024 * 1024; // 512 MB hard safety ceiling (supports NDS ROMs)
+export {
+  computeCrc32,
+  formatCrc32Hex,
+  MAX_PATCHED_ROM_BYTES,
+  type PatchResult,
+  type PatchApplyOptions,
+};
 
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-export function computeCrc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-export function formatCrc32Hex(crc: number): string {
-  return '0x' + (crc >>> 0).toString(16).toUpperCase().padStart(8, '0');
-}
+export type BpsPatchResult = PatchResult;
 
 function readUint32LE(buf: Uint8Array, offset: number): number {
   return (
@@ -40,17 +32,6 @@ function readUint32LE(buf: Uint8Array, offset: number): number {
       (buf[offset + 3] << 24)) >>>
     0
   );
-}
-
-export interface BpsPatchResult {
-  patched: Uint8Array;
-  metadata: string;
-  sourceCrc32: string;
-  targetCrc32: string;
-}
-
-export interface PatchApplyOptions {
-  maxOutputBytes?: number;
 }
 
 export function applyBpsPatch(
@@ -80,29 +61,15 @@ export function applyBpsPatch(
   }
 
   let offset = 4;
-  const readVarInt = (): number => {
-    let data = 0;
-    let shift = 1;
-    let steps = 0;
-    while (true) {
-      if (offset >= footerOffset) {
-        throw new Error('Invalid BPS patch: unexpected end of patch stream.');
-      }
-      if (++steps > 8) {
-        throw new Error('Invalid BPS patch: varint overflow.');
-      }
-      const x = patch[offset++];
-      data += (x & 0x7f) * shift;
-      if (x & 0x80) break;
-      shift *= 128;
-      data += shift;
-    }
-    return data;
+  const nextVarInt = (): number => {
+    const r = readVarInt(patch, offset, footerOffset, 'BPS');
+    offset = r.nextOffset;
+    return r.value;
   };
 
-  const sourceSize = readVarInt();
-  const targetSize = readVarInt();
-  const metadataSize = readVarInt();
+  const sourceSize = nextVarInt();
+  const targetSize = nextVarInt();
+  const metadataSize = nextVarInt();
 
   const maxOut = options?.maxOutputBytes ?? MAX_PATCHED_ROM_BYTES;
   if (!Number.isSafeInteger(targetSize) || targetSize < 0 || targetSize > maxOut) {
@@ -134,7 +101,7 @@ export function applyBpsPatch(
   let targetRelativeOffset = 0;
 
   while (offset < footerOffset) {
-    const data = readVarInt();
+    const data = nextVarInt();
     const command = data & 3;
     const length = Math.floor(data / 4) + 1;
 
@@ -144,10 +111,11 @@ export function applyBpsPatch(
 
     if (command === 0) {
       // SourceRead
-      for (let i = 0; i < length; i++) {
-        target[outputOffset] = outputOffset < source.length ? source[outputOffset] : 0;
-        outputOffset++;
+      const copyEnd = Math.min(outputOffset + length, source.length);
+      if (copyEnd > outputOffset) {
+        target.set(source.subarray(outputOffset, copyEnd), outputOffset);
       }
+      outputOffset += length;
     } else if (command === 1) {
       // TargetRead
       if (offset + length > footerOffset) {
@@ -158,7 +126,7 @@ export function applyBpsPatch(
       outputOffset += length;
     } else if (command === 2) {
       // SourceCopy
-      const rawDelta = readVarInt();
+      const rawDelta = nextVarInt();
       const signedDelta = (rawDelta & 1 ? -1 : 1) * Math.floor(rawDelta / 2);
       sourceRelativeOffset += signedDelta;
       if (sourceRelativeOffset < 0 || sourceRelativeOffset + length > source.length) {
@@ -169,7 +137,7 @@ export function applyBpsPatch(
       outputOffset += length;
     } else {
       // TargetCopy (must copy byte-by-byte to support overlapping runs)
-      const rawDelta = readVarInt();
+      const rawDelta = nextVarInt();
       const signedDelta = (rawDelta & 1 ? -1 : 1) * Math.floor(rawDelta / 2);
       targetRelativeOffset += signedDelta;
       if (targetRelativeOffset < 0 || targetRelativeOffset >= outputOffset) {
@@ -229,28 +197,14 @@ export function applyUpsPatch(
   }
 
   let offset = 4;
-  const readVarInt = (): number => {
-    let data = 0;
-    let shift = 1;
-    let steps = 0;
-    while (true) {
-      if (offset >= footerOffset) {
-        throw new Error('Invalid UPS patch: unexpected end of patch stream.');
-      }
-      if (++steps > 8) {
-        throw new Error('Invalid UPS patch: varint overflow.');
-      }
-      const x = patch[offset++];
-      data += (x & 0x7f) * shift;
-      if (x & 0x80) break;
-      shift *= 128;
-      data += shift;
-    }
-    return data;
+  const nextVarInt = (): number => {
+    const r = readVarInt(patch, offset, footerOffset, 'UPS');
+    offset = r.nextOffset;
+    return r.value;
   };
 
-  const sourceSize = readVarInt();
-  const targetSize = readVarInt();
+  const sourceSize = nextVarInt();
+  const targetSize = nextVarInt();
 
   const maxOut = options?.maxOutputBytes ?? MAX_PATCHED_ROM_BYTES;
   if (!Number.isSafeInteger(targetSize) || targetSize < 0 || targetSize > maxOut) {
@@ -269,23 +223,40 @@ export function applyUpsPatch(
   const target = new Uint8Array(targetSize);
   target.set(source.subarray(0, Math.min(source.length, targetSize)));
 
+  const maxSize = Math.max(sourceSize, targetSize);
   let outputOffset = 0;
   while (offset < footerOffset) {
-    outputOffset += readVarInt();
-    if (outputOffset > targetSize) {
-      throw new Error('Invalid UPS patch: skip offset exceeds target size.');
+    outputOffset += nextVarInt();
+    if (outputOffset > maxSize) {
+      throw new Error(
+        targetSize >= sourceSize
+          ? 'Invalid UPS patch: skip offset exceeds target size.'
+          : 'Invalid UPS patch: skip offset exceeds source size.'
+      );
     }
+    let terminated = false;
     while (offset < footerOffset) {
       const xorByte = patch[offset++];
       if (xorByte === 0) {
         outputOffset++;
+        terminated = true;
         break;
       }
-      if (outputOffset >= targetSize) {
-        throw new Error('Invalid UPS patch: output exceeds target size.');
+      if (outputOffset >= maxSize) {
+        throw new Error(
+          targetSize >= sourceSize
+            ? 'Invalid UPS patch: output exceeds target size.'
+            : 'Invalid UPS patch: output exceeds source size.'
+        );
       }
       const srcByte = outputOffset < source.length ? source[outputOffset] : 0;
-      target[outputOffset++] = srcByte ^ xorByte;
+      if (outputOffset < targetSize) {
+        target[outputOffset] = srcByte ^ xorByte;
+      }
+      outputOffset++;
+    }
+    if (!terminated) {
+      throw new Error('Invalid UPS patch: unterminated XOR hunk.');
     }
   }
 
@@ -323,13 +294,20 @@ export function applyRomPatch(
   throw new Error('Unsupported patch format. Expected a .bps (BPS1), .ups (UPS1), or .xdelta (VCDIFF) patch file.');
 }
 
-export function buildPatchedRomFileName(romFileName: string, patchFileName: string): string {
+export function buildPatchedRomFileName(romFileName: string, patchFileName: string, metadata = ''): string {
   const romDot = romFileName.lastIndexOf('.');
   const romBase = romDot > 0 ? romFileName.slice(0, romDot) : romFileName;
-  const romExt = romDot > 0 ? romFileName.slice(romDot) : '.gba';
+  const romExt = romDot > 0 ? romFileName.slice(romDot) : '';
 
   const patchDot = patchFileName.lastIndexOf('.');
-  const patchBase = (patchDot > 0 ? patchFileName.slice(0, patchDot) : patchFileName).trim() || 'Patched';
+  let patchBase = (patchDot > 0 ? patchFileName.slice(0, patchDot) : patchFileName).trim() || 'Patched';
+  const versionTokenRe = /(?:^|[\s._()[\]-])v(?:ersion)?\s*([0-9]+(?:\.[0-9]+)*[a-z]?)(?=$|[\s._()[\]-])/i;
+  if (!versionTokenRe.test(patchBase)) {
+    const version = `${patchFileName}\n${metadata}`.match(versionTokenRe)?.[1];
+    if (version) {
+      patchBase += ` v${version}`;
+    }
+  }
 
   return `${romBase} [${patchBase}]${romExt}`;
 }

@@ -5,6 +5,7 @@ const DS_FRAME_BYTES = DS_WIDTH * DS_HEIGHT * 4;
 const HYBRID_WIDTH = 1024;
 const HYBRID_HEIGHT = 576;
 const MELON_STATE_MAJOR = 14;
+const DS_FRAME_MS = 1000 / 59.8261;
 const AUDIO_MAX_FRAMES = 4096;
 
 export type WasmMelonNdsLayout = 'portrait' | 'hybrid' | 'hybrid-swapped';
@@ -77,10 +78,15 @@ interface MelonSession {
   audioNode: AudioWorkletNode | ScriptProcessorNode | null;
   audioBufPtr: number;
   fallbackQueue: Float32Array[];
+  fallbackCurrent: Float32Array | null;
   fallbackOffset: number;
   unlockCleanup: (() => void) | null;
+  contextLostHandler: ((e: Event) => void) | null;
+  contextRestoredHandler: (() => void) | null;
+  visibilityHandler: (() => void) | null;
   rafId: number;
   lastFrameTime: number;
+  accumulatorMs: number;
   keyMask: number;
   paused: boolean;
   ffSpeed: number;
@@ -93,6 +99,7 @@ interface MelonSession {
 
 let session: MelonSession | null = null;
 let cachedModulePromise: Promise<any> | null = null;
+let startSeq = 0;
 
 function getMelonAssetUrl(file: string): string {
   const base = typeof document !== 'undefined' && document.baseURI
@@ -104,11 +111,16 @@ function getMelonAssetUrl(file: string): string {
 async function loadPilasModule(): Promise<any> {
   if (!cachedModulePromise) {
     const jsUrl = getMelonAssetUrl('pilas-melonds-core.js');
-    cachedModulePromise = import(/* @vite-ignore */ jsUrl).then((m) =>
-      m.default({
-        locateFile: (p: string) => getMelonAssetUrl(p),
-      })
-    );
+    cachedModulePromise = import(/* @vite-ignore */ jsUrl)
+      .then((m) =>
+        m.default({
+          locateFile: (p: string) => getMelonAssetUrl(p),
+        })
+      )
+      .catch((err) => {
+        cachedModulePromise = null;
+        throw err;
+      });
   }
   return cachedModulePromise;
 }
@@ -116,6 +128,7 @@ async function loadPilasModule(): Promise<any> {
 function allocBytes(mod: any, bytes: Uint8Array | null | undefined): number {
   if (!bytes || bytes.length === 0) return 0;
   const ptr = mod._malloc(bytes.length);
+  if (!ptr) throw new Error('WASM OOM');
   mod.HEAPU8.set(bytes, ptr);
   return ptr;
 }
@@ -150,21 +163,39 @@ function attachAudioUnlockListeners(s: MelonSession): void {
   };
 }
 
+function clearAudioBuffer(s: MelonSession | null): void {
+  if (!s) return;
+  s.fallbackQueue.length = 0;
+  s.fallbackCurrent = null;
+  s.fallbackOffset = 0;
+  if (s.audioNode && 'port' in s.audioNode && s.audioNode.port) {
+    try {
+      s.audioNode.port.postMessage({ type: 'clear' });
+    } catch {}
+  }
+}
+
 function attachScriptProcessorFallback(s: MelonSession, audioCtx: AudioContext): void {
   try {
     const proc = audioCtx.createScriptProcessor(1024, 0, 2);
-    let current: Float32Array | null = null;
     proc.onaudioprocess = (ev) => {
       const left = ev.outputBuffer.getChannelData(0);
       const right = ev.outputBuffer.getChannelData(1);
+      if (s.destroyed || s.muted) {
+        left.fill(0);
+        right.fill(0);
+        s.fallbackCurrent = null;
+        s.fallbackOffset = 0;
+        return;
+      }
       for (let i = 0; i < left.length; i++) {
-        if (!current || s.fallbackOffset >= current.length) {
-          current = s.fallbackQueue.shift() || null;
+        if (!s.fallbackCurrent || s.fallbackOffset >= s.fallbackCurrent.length) {
+          s.fallbackCurrent = s.fallbackQueue.shift() || null;
           s.fallbackOffset = 0;
         }
-        if (current) {
-          left[i] = current[s.fallbackOffset];
-          right[i] = current[s.fallbackOffset + 1] ?? current[s.fallbackOffset];
+        if (s.fallbackCurrent) {
+          left[i] = s.fallbackCurrent[s.fallbackOffset];
+          right[i] = s.fallbackCurrent[s.fallbackOffset + 1] ?? s.fallbackCurrent[s.fallbackOffset];
           s.fallbackOffset += 2;
         } else {
           left[i] = 0;
@@ -189,7 +220,12 @@ async function initAudio(s: MelonSession): Promise<void> {
     return;
   }
 
-  const audioCtx = new AudioCtx({ sampleRate: 48000, latencyHint: 'interactive' });
+  let audioCtx: AudioContext;
+  try {
+    audioCtx = new AudioCtx({ sampleRate: 48000, latencyHint: 'interactive' });
+  } catch {
+    audioCtx = new AudioCtx();
+  }
   s.audioCtx = audioCtx;
   attachAudioUnlockListeners(s);
   if (audioCtx.state === 'suspended') {
@@ -210,7 +246,9 @@ async function initAudio(s: MelonSession): Promise<void> {
       });
       node.connect(audioCtx.destination);
       s.audioNode = node;
-      s.audioBufPtr = s.mod._malloc(AUDIO_MAX_FRAMES * 4);
+      if (!s.audioBufPtr) {
+        s.audioBufPtr = s.mod._malloc(AUDIO_MAX_FRAMES * 4);
+      }
       return;
     } catch (e) {
       console.error('[wasmMelonNds] AudioWorklet addModule failed, falling back to ScriptProcessor:', e);
@@ -233,9 +271,9 @@ export function unlockWasmMelonNdsAudio(): void {
 }
 
 function pumpAudio(s: MelonSession): void {
-  if (!s.audioNode || !s.audioCtx || !s.audioBufPtr || s.audioCtx.state !== 'running') return;
+  if (!s.audioBufPtr) return;
   const frames = s.mod._pilas_pull_audio(s.inst, s.audioBufPtr, AUDIO_MAX_FRAMES);
-  if (frames <= 0 || s.muted) return;
+  if (frames <= 0 || s.muted || !s.audioNode || !s.audioCtx || s.audioCtx.state !== 'running') return;
   const out = packMelonAudioSamples(s.mod.HEAP16 as Int16Array, s.audioBufPtr, frames);
   if ('port' in s.audioNode && s.audioNode.port) {
     s.audioNode.port.postMessage({ type: 'samples', samples: out }, [out.buffer]);
@@ -288,13 +326,25 @@ const HYBRID_SWAPPED_VERTS = new Float32Array([
    1.0,  1 / 3,   1, 0.5,
 ]);
 
+function disposeGlBlitter(glBlitter: GlBlitter | null): void {
+  if (!glBlitter) return;
+  try {
+    const { gl, tex, vbo, vao, program } = glBlitter;
+    gl.deleteTexture(tex);
+    gl.deleteBuffer(vbo);
+    gl.deleteVertexArray(vao);
+    gl.deleteProgram(program);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+  } catch {}
+}
+
 function createGlBlitter(canvas: HTMLCanvasElement): GlBlitter | null {
   const gl = canvas.getContext('webgl2', {
     alpha: false,
     antialias: false,
     depth: false,
     stencil: false,
-    preserveDrawingBuffer: true,
+    preserveDrawingBuffer: false,
   });
   if (!gl) return null;
 
@@ -307,7 +357,7 @@ void main() {
   v_uv = a_uv;
 }`;
   const fsSrc = `#version 300 es
-precision mediump float;
+precision highp float;
 uniform sampler2D u_tex;
 in vec2 v_uv;
 out vec4 outColor;
@@ -457,23 +507,40 @@ function tick(now: number): void {
   s.rafId = requestAnimationFrame(tick);
   if (s.paused) {
     s.lastFrameTime = now;
+    s.accumulatorMs = 0;
     return;
   }
 
-  const frameStep = 1000 / 60;
-  if (now - s.lastFrameTime < frameStep * 0.75) return;
+  const rawElapsed = now - s.lastFrameTime;
   s.lastFrameTime = now;
+  if (rawElapsed <= 0) return;
 
-  const steps = s.ffSpeed > 1 ? Math.min(4, Math.round(s.ffSpeed)) : 1;
-  for (let i = 0; i < steps; i++) {
+  const elapsed = Math.min(rawElapsed, DS_FRAME_MS * 2);
+  const ff = s.ffSpeed > 1 ? s.ffSpeed : 1;
+  const maxSteps = Math.min(16, Math.max(2, Math.round(s.ffSpeed > 1 ? s.ffSpeed : 2)));
+  s.accumulatorMs += elapsed * ff;
+  const maxAccum = DS_FRAME_MS * maxSteps;
+  if (s.accumulatorMs > maxAccum) s.accumulatorMs = maxAccum;
+
+  let executedSteps = 0;
+  const budgetStart = performance.now();
+  while (s.accumulatorMs >= DS_FRAME_MS && executedSteps < maxSteps) {
+    if (executedSteps > 0 && performance.now() - budgetStart >= 12) {
+      s.accumulatorMs = Math.min(s.accumulatorMs, DS_FRAME_MS);
+      break;
+    }
     s.mod._pilas_run_frame(s.inst);
     pumpAudio(s);
+    s.accumulatorMs -= DS_FRAME_MS;
+    executedSteps++;
   }
-  drawFrame(s);
+  if (executedSteps > 0) {
+    drawFrame(s);
+    s.fpsFrames += executedSteps;
+  }
 
-  s.fpsFrames++;
   if (now - s.fpsLastTs >= 500) {
-    s.measuredFps = Math.min(60, Math.max(1, Math.round((s.fpsFrames * 1000) / (now - s.fpsLastTs))));
+    s.measuredFps = Math.max(0, Math.round((s.fpsFrames * 1000) / (now - s.fpsLastTs)));
     s.fpsFrames = 0;
     s.fpsLastTs = now;
   }
@@ -491,6 +558,7 @@ export interface StartWasmMelonNdsOpts {
 
 export async function startWasmMelonNds(opts: StartWasmMelonNdsOpts): Promise<void> {
   stopWasmMelonNds();
+  const mySeq = ++startSeq;
 
   const {
     canvas,
@@ -520,27 +588,53 @@ export async function startWasmMelonNds(opts: StartWasmMelonNdsOpts): Promise<vo
     imageData = ctx2d.createImageData(DS_WIDTH, DS_HEIGHT);
   }
 
-  const mod = await loadPilasModule();
-  const inst = mod._pilas_create();
-  if (!inst) throw new Error('Failed to create melonDS WASM instance');
+  let mod: any;
+  try {
+    mod = await loadPilasModule();
+  } catch (err) {
+    disposeGlBlitter(glBlitter);
+    throw err;
+  }
+  if (mySeq !== startSeq) {
+    disposeGlBlitter(glBlitter);
+    return;
+  }
 
-  const romPtr = allocBytes(mod, romBytes);
-  const savePtr = allocBytes(mod, initialSram);
-  const namePtr = allocCString(mod, romName);
-  const ok = mod._pilas_load_rom(
-    inst,
-    romPtr,
-    romBytes.length,
-    savePtr,
-    initialSram ? initialSram.length : 0,
-    namePtr
-  );
-  if (romPtr) mod._free(romPtr);
-  if (savePtr) mod._free(savePtr);
-  if (namePtr) mod._free(namePtr);
+  const inst = mod._pilas_create();
+  if (!inst) {
+    disposeGlBlitter(glBlitter);
+    throw new Error('Failed to create melonDS WASM instance');
+  }
+
+  let romPtr = 0;
+  let savePtr = 0;
+  let namePtr = 0;
+  let ok = 0;
+  try {
+    romPtr = allocBytes(mod, romBytes);
+    savePtr = allocBytes(mod, initialSram);
+    namePtr = allocCString(mod, romName);
+    ok = mod._pilas_load_rom(
+      inst,
+      romPtr,
+      romBytes.length,
+      savePtr,
+      initialSram ? initialSram.length : 0,
+      namePtr
+    );
+  } catch (err) {
+    try { mod._pilas_destroy(inst); } catch {}
+    disposeGlBlitter(glBlitter);
+    throw err;
+  } finally {
+    if (romPtr) mod._free(romPtr);
+    if (savePtr) mod._free(savePtr);
+    if (namePtr) mod._free(namePtr);
+  }
 
   if (!ok) {
     mod._pilas_destroy(inst);
+    disposeGlBlitter(glBlitter);
     throw new Error('melonDS WASM failed to load NDS ROM');
   }
 
@@ -550,13 +644,22 @@ export async function startWasmMelonNds(opts: StartWasmMelonNdsOpts): Promise<vo
   }
 
   if (initialState && isValidMelonDsState(initialState)) {
-    const stPtr = allocBytes(mod, initialState);
-    if (stPtr) {
-      mod._pilas_load_state(inst, stPtr, initialState.length);
-      mod._free(stPtr);
+    let stPtr = 0;
+    try {
+      stPtr = allocBytes(mod, initialState);
+      if (stPtr) {
+        mod._pilas_load_state(inst, stPtr, initialState.length);
+      }
+    } catch (err) {
+      try { mod._pilas_destroy(inst); } catch {}
+      disposeGlBlitter(glBlitter);
+      throw err;
+    } finally {
+      if (stPtr) mod._free(stPtr);
     }
   }
 
+  const now = performance.now();
   const nextSession: MelonSession = {
     mod,
     inst,
@@ -571,22 +674,61 @@ export async function startWasmMelonNds(opts: StartWasmMelonNdsOpts): Promise<vo
     audioNode: null,
     audioBufPtr: 0,
     fallbackQueue: [],
+    fallbackCurrent: null,
     fallbackOffset: 0,
     unlockCleanup: null,
+    contextLostHandler: null,
+    contextRestoredHandler: null,
+    visibilityHandler: null,
     rafId: 0,
-    lastFrameTime: performance.now(),
+    lastFrameTime: now,
+    accumulatorMs: 0,
     keyMask: 0xfff,
     paused: false,
     ffSpeed: 1,
     muted,
     fpsFrames: 0,
-    fpsLastTs: performance.now(),
+    fpsLastTs: now,
     measuredFps: 60,
     destroyed: false,
   };
+
+  if (glBlitter) {
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      if (nextSession.destroyed) return;
+      nextSession.glBlitter = null;
+    };
+    const onContextRestored = () => {
+      if (nextSession.destroyed) return;
+      const rebuilt = createGlBlitter(nextSession.canvas);
+      if (rebuilt) {
+        nextSession.glBlitter = rebuilt;
+        applyCanvasLayout(nextSession, nextSession.layout);
+        drawFrame(nextSession);
+      }
+    };
+    nextSession.contextLostHandler = onContextLost;
+    nextSession.contextRestoredHandler = onContextRestored;
+    canvas.addEventListener('webglcontextlost', onContextLost);
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
+  }
+
+  if (typeof document !== 'undefined') {
+    const onVisibility = () => {
+      if (nextSession.destroyed) return;
+      nextSession.lastFrameTime = performance.now();
+      nextSession.accumulatorMs = 0;
+    };
+    nextSession.visibilityHandler = onVisibility;
+    document.addEventListener('visibilitychange', onVisibility);
+  }
+
   session = nextSession;
   applyCanvasLayout(nextSession, layout);
-  initAudio(nextSession);
+  initAudio(nextSession).catch((err) => {
+    console.error('[wasmMelonNds] initAudio failed:', err);
+  });
   nextSession.rafId = requestAnimationFrame(tick);
 }
 
@@ -598,6 +740,7 @@ export function setWasmMelonNdsLayout(layout: WasmMelonNdsLayout): void {
 }
 
 export function stopWasmMelonNds(): void {
+  startSeq++;
   const s = session;
   session = null;
   if (!s) return;
@@ -605,19 +748,30 @@ export function stopWasmMelonNds(): void {
   if (s.unlockCleanup) {
     try { s.unlockCleanup(); } catch {}
   }
+  if (s.contextLostHandler) {
+    try { s.canvas.removeEventListener('webglcontextlost', s.contextLostHandler); } catch {}
+    s.contextLostHandler = null;
+  }
+  if (s.contextRestoredHandler) {
+    try { s.canvas.removeEventListener('webglcontextrestored', s.contextRestoredHandler); } catch {}
+    s.contextRestoredHandler = null;
+  }
+  if (s.visibilityHandler && typeof document !== 'undefined') {
+    try { document.removeEventListener('visibilitychange', s.visibilityHandler); } catch {}
+    s.visibilityHandler = null;
+  }
   if (s.rafId) cancelAnimationFrame(s.rafId);
   if (s.glBlitter) {
-    try {
-      const { gl, tex, vbo, vao, program } = s.glBlitter;
-      gl.deleteTexture(tex);
-      gl.deleteBuffer(vbo);
-      gl.deleteVertexArray(vao);
-      gl.deleteProgram(program);
-    } catch {}
+    disposeGlBlitter(s.glBlitter);
+    s.glBlitter = null;
   }
   if (s.audioNode) {
+    if ('onaudioprocess' in s.audioNode) {
+      try { (s.audioNode as ScriptProcessorNode).onaudioprocess = null; } catch {}
+    }
     try { s.audioNode.disconnect(); } catch {}
   }
+  clearAudioBuffer(s);
   if (s.audioCtx) {
     try { s.audioCtx.close(); } catch {}
   }
@@ -628,19 +782,26 @@ export function stopWasmMelonNds(): void {
 }
 
 export function pauseWasmMelonNds(): void {
-  if (session) session.paused = true;
+  if (session) {
+    session.paused = true;
+    clearAudioBuffer(session);
+  }
 }
 
 export function resumeWasmMelonNds(): void {
   if (session) {
     session.paused = false;
     session.lastFrameTime = performance.now();
+    session.accumulatorMs = 0;
     unlockWasmMelonNdsAudio();
   }
 }
 
 export function setWasmMelonNdsMuted(muted: boolean): void {
-  if (session) session.muted = muted;
+  if (session) {
+    session.muted = muted;
+    if (muted) clearAudioBuffer(session);
+  }
 }
 
 export function setWasmMelonNdsFastForward(enabled: boolean, speed: number): void {
@@ -695,8 +856,8 @@ export function sendWasmMelonNdsTouch(normX: number, normY: number, pressed: boo
     sendWasmMelonNdsBottomTouch(normX / 0.75, normY, true);
     return;
   }
-  const x = Math.floor(normX * DS_WIDTH);
-  const y = Math.floor(normY * DS_HEIGHT);
+  const x = Math.min(DS_WIDTH - 1, Math.floor(normX * DS_WIDTH));
+  const y = Math.min(DS_HEIGHT - 1, Math.floor(normY * DS_HEIGHT));
   if (x < 0 || x >= DS_WIDTH || y < DS_HALF_HEIGHT || y >= DS_HEIGHT) {
     s.mod._pilas_set_touch(s.inst, 0, 0, 0);
     return;
@@ -728,12 +889,21 @@ export function getWasmMelonNdsState(): Uint8Array | null {
 export function loadWasmMelonNdsState(bytes: Uint8Array): boolean {
   const s = session;
   if (!s || s.destroyed || !isValidMelonDsState(bytes)) return false;
-  const ptr = allocBytes(s.mod, bytes);
-  if (!ptr) return false;
-  const ok = s.mod._pilas_load_state(s.inst, ptr, bytes.length);
-  s.mod._free(ptr);
-  if (ok) drawFrame(s);
-  return ok === 1;
+  let ptr = 0;
+  try {
+    ptr = allocBytes(s.mod, bytes);
+    if (!ptr) return false;
+    const ok = s.mod._pilas_load_state(s.inst, ptr, bytes.length);
+    if (ok) {
+      clearAudioBuffer(s);
+      drawFrame(s);
+    }
+    return ok === 1;
+  } catch {
+    return false;
+  } finally {
+    if (ptr) s.mod._free(ptr);
+  }
 }
 
 export function getWasmMelonNdsFps(): number {
@@ -742,7 +912,28 @@ export function getWasmMelonNdsFps(): number {
 
 export function captureWasmMelonNdsScreenshot(): string | null {
   try {
-    return session?.canvas ? session.canvas.toDataURL('image/jpeg', 0.85) : null;
+    const s = session;
+    if (!s || s.destroyed || !s.canvas) return null;
+    drawFrame(s);
+    const src = s.canvas;
+    const maxW = 320;
+    let w = src.width || maxW;
+    let h = src.height || 240;
+    if (w > maxW) {
+      const scale = maxW / w;
+      w = Math.round(w * scale);
+      h = Math.round(h * scale);
+    }
+    const thumb = document.createElement('canvas');
+    thumb.width = w;
+    thumb.height = h;
+    const ctx = thumb.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(src, 0, 0, w, h);
+      return thumb.toDataURL('image/jpeg', 0.85);
+    }
+    return src.toDataURL('image/jpeg', 0.85);
   } catch {
     return null;
   }

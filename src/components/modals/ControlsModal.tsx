@@ -19,6 +19,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
   const [connectedGamepad, setConnectedGamepad] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!isOpen) return;
     const checkGamepads = () => {
       if (typeof navigator !== 'undefined' && navigator.getGamepads) {
         const gps = navigator.getGamepads();
@@ -33,7 +34,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
       window.removeEventListener('gamepadconnected', checkGamepads);
       window.removeEventListener('gamepaddisconnected', checkGamepads);
     };
-  }, []);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -43,8 +44,6 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
 
   return (
     <ModalShell

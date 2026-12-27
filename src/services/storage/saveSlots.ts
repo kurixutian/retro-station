@@ -3,7 +3,17 @@ import { uint8ArrayToBase64 } from './binary';
 
 const NATIVE_CHUNK_BYTES = 192 * 1024;
 
-function triggerBrowserDownload(blob: Blob, fileName: string): void {
+function sanitizeFileName(raw: string): string {
+  const cleaned = String(raw || '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[/\\]/g, '')
+    .replace(/\.\./g, '')
+    .replace(/^\.+/, '')
+    .trim();
+  return cleaned || 'download';
+}
+
+export function triggerBrowserDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -46,7 +56,7 @@ async function streamBlobToNativeSession(
 }
 
 function pickNativeDestination(bridge: any, fileName: string, mimeType: string): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const w = window as any;
     const cbId = `cb_${Date.now()}_${Math.random().toString(36).slice(2)}`;
     const prev = w.__retroFilePickerDone;
@@ -63,7 +73,12 @@ function pickNativeDestination(bridge: any, fileName: string, mimeType: string):
         }
       };
     }
-    bridge.pickSaveDestination(cbId, fileName, mimeType);
+    try {
+      bridge.pickSaveDestination(cbId, fileName, mimeType);
+    } catch (err) {
+      callbacks.delete(cbId);
+      reject(err);
+    }
   });
 }
 
@@ -73,19 +88,20 @@ export async function saveFileToDevice(
   mimeType = 'application/octet-stream',
   chooseLocation = false
 ): Promise<{ saved: boolean; location?: string; cancelled?: boolean }> {
+  const safeFileName = sanitizeFileName(fileName);
   const w = typeof window !== 'undefined' ? (window as any) : undefined;
   const androidDownloads = w?.AndroidDownloads;
 
   if (androidDownloads) {
     if (chooseLocation && typeof androidDownloads.pickSaveDestination === 'function') {
-      const sid = await pickNativeDestination(androidDownloads, fileName, mimeType);
+      const sid = await pickNativeDestination(androidDownloads, safeFileName, mimeType);
       if (sid === 'CANCELLED') return { saved: false, cancelled: true };
       if (sid.startsWith('ERR:')) throw new Error(sid.slice(4));
       const location = await streamBlobToNativeSession(androidDownloads, sid, blob);
       return { saved: true, location };
     }
     if (typeof androidDownloads.beginDownloadsSave === 'function') {
-      const sid: string = androidDownloads.beginDownloadsSave(fileName, mimeType);
+      const sid: string = androidDownloads.beginDownloadsSave(safeFileName, mimeType);
       if (typeof sid === 'string' && sid.startsWith('ERR:')) {
         throw new Error(sid.slice(4));
       }
@@ -96,9 +112,9 @@ export async function saveFileToDevice(
 
   if (chooseLocation && w && typeof w.showSaveFilePicker === 'function') {
     try {
-      const extMatch = fileName.match(/\.[a-z0-9]+$/i);
+      const extMatch = safeFileName.match(/\.[a-z0-9]+$/i);
       const handle = await w.showSaveFilePicker({
-        suggestedName: fileName,
+        suggestedName: safeFileName,
         types: extMatch
           ? [{ description: 'File', accept: { [mimeType]: [extMatch[0].toLowerCase()] } }]
           : undefined,
@@ -106,17 +122,17 @@ export async function saveFileToDevice(
       const writable = await handle.createWritable();
       await writable.write(blob);
       await writable.close();
-      return { saved: true, location: fileName };
+      return { saved: true, location: safeFileName };
     } catch (err: any) {
       if (err?.name === 'AbortError') return { saved: false, cancelled: true };
     }
   }
 
   if (chooseLocation && typeof navigator !== 'undefined' && navigator.share) {
-    const file = new File([blob], fileName, { type: mimeType });
+    const file = new File([blob], safeFileName, { type: mimeType });
     if (navigator.canShare?.({ files: [file] })) {
       try {
-        await navigator.share({ files: [file], title: fileName });
+        await navigator.share({ files: [file], title: safeFileName });
         return { saved: true, location: 'Shared' };
       } catch (err: any) {
         if (err?.name === 'AbortError') return { saved: false, cancelled: true };
@@ -124,8 +140,8 @@ export async function saveFileToDevice(
     }
   }
 
-  triggerBrowserDownload(blob, fileName);
-  return { saved: true, location: `Downloads/${fileName}` };
+  triggerBrowserDownload(blob, safeFileName);
+  return { saved: true, location: `Downloads/${safeFileName}` };
 }
 
 export function downloadBinaryFile(uint8Array: Uint8Array, fileName: string) {

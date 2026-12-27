@@ -73,6 +73,11 @@ export const TIER2_COMPOSITE_FRAGMENT_SHADER =
   '  vec2 uv=clamp(v_uv+pShift,vec2(0.0),vec2(1.0));\n' +
   '  float depth=texture2D(u_depthTex,uv).r;\n' +
   '  vec3 masks=texture2D(u_maskTex,uv).rgb;\n' +
+  '  if(masks.r>0.5&&masks0.r<0.5){\n' +
+  '    uv=v_uv;\n' +
+  '    depth=depth0;\n' +
+  '    masks=masks0;\n' +
+  '  }\n' +
   '  uiMask=max(uiMask,masks.r);\n' +
   '  float spriteProtect=(u_blurSprites>0.5)?0.0:masks.g;\n' +
   '  vec3 c=sampleBase(uv);\n' +
@@ -87,14 +92,15 @@ export const TIER2_COMPOSITE_FRAGMENT_SHADER =
   '    vec3 maxC=max(c,max(max(cN,cS),max(cW,cE)));\n' +
   '    c=clamp(c+(c-avg)*(u_sharpen*1.2),max(minC-0.03,vec3(0.0)),min(maxC+0.03,vec3(1.0)));\n' +
   '  }\n' +
+  '  vec3 lin=pow(max(c,vec3(0.0)),vec3(2.2));\n' +
   '  if(u_dofParams.x>0.001){\n' +
   '    float fRange=max(u_dofParams.z,0.05);\n' +
   '    float coc=smoothstep(fRange*0.5,fRange*1.5,abs(depth-u_dofParams.y));\n' +
   '    coc*=(1.0-uiMask)*(1.0-spriteProtect);\n' +
   '    vec3 cBlur=texture2D(u_dofBlurTex,uv).rgb;\n' +
-  '    c=mix(c,cBlur,clamp(coc*u_dofParams.x,0.0,0.5));\n' +
+  '    vec3 blurLin=pow(max(cBlur,vec3(0.0)),vec3(2.2));\n' +
+  '    lin=mix(lin,blurLin,clamp(coc*u_dofParams.x,0.0,0.5));\n' +
   '  }\n' +
-  '  vec3 lin=pow(max(c,vec3(0.0)),vec3(2.2));\n' +
   '  if(u_lightStrength>0.001){\n' +
   '    vec3 nTex=texture2D(u_normalTex,uv).rgb*2.0-1.0;\n' +
   '    vec3 n=normalize(vec3(nTex.xy,max(nTex.z,0.1)));\n' +
@@ -114,11 +120,11 @@ export const TIER2_COMPOSITE_FRAGMENT_SHADER =
   '    vec3 fogLin=pow(clamp(u_fogColor,0.0,1.0),vec3(2.2));\n' +
   '    lin=mix(lin,fogLin,clamp(fogFactor,0.0,0.65));\n' +
   '  }\n' +
-  '  vec3 srgb=pow(clamp(lin,0.0,1.0),vec3(1.0/2.2));\n' +
   '  if(u_vignette>0.001){\n' +
   '    vec2 vc=v_uv-0.5;\n' +
   '    float vig=1.0-smoothstep(0.32,0.85,dot(vc,vc)*1.45)*u_vignette;\n' +
-  '    srgb*=vig;\n' +
+  '    lin*=vig;\n' +
   '  }\n' +
+  '  vec3 srgb=pow(clamp(lin,0.0,1.0),vec3(1.0/2.2));\n' +
   '  gl_FragColor=vec4(clamp(srgb,0.0,1.0),1.0);\n' +
   '}';

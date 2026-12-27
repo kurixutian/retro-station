@@ -40,18 +40,21 @@ export const TIER1_BLUR_FRAGMENT_SHADER =
   'varying vec2 v_uv;\n' +
   'uniform sampler2D u_tex;\n' +
   'uniform vec2 u_dir;\n' +
+  'vec3 sampleLin(vec2 u){\n' +
+  '  return pow(max(texture2D(u_tex,clamp(u,vec2(0.0),vec2(1.0))).rgb,vec3(0.0)),vec3(2.2));\n' +
+  '}\n' +
   'void main(){\n' +
-  '  vec4 sum=vec4(0.0);\n' +
-  '  sum+=texture2D(u_tex,clamp(v_uv-u_dir*4.0,vec2(0.0),vec2(1.0)))*0.05;\n' +
-  '  sum+=texture2D(u_tex,clamp(v_uv-u_dir*3.0,vec2(0.0),vec2(1.0)))*0.09;\n' +
-  '  sum+=texture2D(u_tex,clamp(v_uv-u_dir*2.0,vec2(0.0),vec2(1.0)))*0.12;\n' +
-  '  sum+=texture2D(u_tex,clamp(v_uv-u_dir*1.0,vec2(0.0),vec2(1.0)))*0.15;\n' +
-  '  sum+=texture2D(u_tex,v_uv)*0.18;\n' +
-  '  sum+=texture2D(u_tex,clamp(v_uv+u_dir*1.0,vec2(0.0),vec2(1.0)))*0.15;\n' +
-  '  sum+=texture2D(u_tex,clamp(v_uv+u_dir*2.0,vec2(0.0),vec2(1.0)))*0.12;\n' +
-  '  sum+=texture2D(u_tex,clamp(v_uv+u_dir*3.0,vec2(0.0),vec2(1.0)))*0.09;\n' +
-  '  sum+=texture2D(u_tex,clamp(v_uv+u_dir*4.0,vec2(0.0),vec2(1.0)))*0.05;\n' +
-  '  gl_FragColor=sum;\n' +
+  '  vec3 sum=vec3(0.0);\n' +
+  '  sum+=sampleLin(v_uv-u_dir*4.0)*0.05;\n' +
+  '  sum+=sampleLin(v_uv-u_dir*3.0)*0.09;\n' +
+  '  sum+=sampleLin(v_uv-u_dir*2.0)*0.12;\n' +
+  '  sum+=sampleLin(v_uv-u_dir*1.0)*0.15;\n' +
+  '  sum+=sampleLin(v_uv)*0.18;\n' +
+  '  sum+=sampleLin(v_uv+u_dir*1.0)*0.15;\n' +
+  '  sum+=sampleLin(v_uv+u_dir*2.0)*0.12;\n' +
+  '  sum+=sampleLin(v_uv+u_dir*3.0)*0.09;\n' +
+  '  sum+=sampleLin(v_uv+u_dir*4.0)*0.05;\n' +
+  '  gl_FragColor=vec4(pow(clamp(sum,0.0,1.0),vec3(1.0/2.2)),1.0);\n' +
   '}';
 
 export const TIER1_COMPOSITE_FRAGMENT_SHADER =
@@ -117,11 +120,11 @@ export const TIER1_COMPOSITE_FRAGMENT_SHADER =
   '    vec3 blLin=pow(max(blSrgb,vec3(0.0)),vec3(2.2));\n' +
   '    lin+=blLin*u_bloom;\n' +
   '  }\n' +
-  '  vec3 srgb=pow(clamp(lin,0.0,1.0),vec3(1.0/2.2));\n' +
   '  if(u_vignette>0.001){\n' +
   '    vec2 vc=v_uv-0.5;\n' +
   '    float vig=1.0-smoothstep(0.32,0.85,dot(vc,vc)*1.45)*u_vignette;\n' +
-  '    srgb*=vig;\n' +
+  '    lin*=vig;\n' +
   '  }\n' +
+  '  vec3 srgb=pow(clamp(lin,0.0,1.0),vec3(1.0/2.2));\n' +
   '  gl_FragColor=vec4(clamp(srgb,0.0,1.0),1.0);\n' +
   '}';

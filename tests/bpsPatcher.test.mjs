@@ -120,6 +120,29 @@ test('buildPatchedRomFileName keeps patched filename distinct from original', ()
     buildPatchedRomFileName('Pokemon - Emerald Version (USA).gba', 'Emerald Kaizo.bps'),
     'Pokemon - Emerald Version (USA) [Emerald Kaizo].gba'
   );
+  // Version suffixes in patch name should not duplicate
+  assert.equal(
+    buildPatchedRomFileName('Pokemon Emerald.gba', 'Hack v2.1a.bps'),
+    'Pokemon Emerald [Hack v2.1a].gba'
+  );
+  assert.equal(
+    buildPatchedRomFileName('Pokemon Emerald.gba', 'Hack (v1.2).bps'),
+    'Pokemon Emerald [Hack (v1.2)].gba'
+  );
+  // Version discovered only in metadata gets appended once
+  assert.equal(
+    buildPatchedRomFileName('Pokemon Emerald.gba', 'Hack.bps', 'Release v1.4'),
+    'Pokemon Emerald [Hack v1.4].gba'
+  );
+  assert.equal(
+    buildPatchedRomFileName('Pokemon Emerald.gba', 'Hack v1.4.bps', 'Release v1.4'),
+    'Pokemon Emerald [Hack v1.4].gba'
+  );
+  // Extensionless ROM preserves absence of extension
+  assert.equal(
+    buildPatchedRomFileName('Pokemon Emerald', 'Hack.bps'),
+    'Pokemon Emerald [Hack]'
+  );
 });
 
 function buildSyntheticUps(source, target) {
@@ -171,6 +194,18 @@ test('applyUpsPatch applies skip, xor diff, 0x00 terminator, and size expansion'
 
   const result = applyRomPatch(source, patch);
   assert.equal(new TextDecoder().decode(result.patched), 'ABcDeFGH!!');
+  assert.equal(result.sourceCrc32, formatCrc32Hex(computeCrc32(source)));
+  assert.equal(result.targetCrc32, formatCrc32Hex(computeCrc32(target)));
+});
+
+test('applyUpsPatch applies shrinking targetSize < sourceSize cleanly', () => {
+  const source = new TextEncoder().encode('ABCDEFGHIJKL');
+  const target = new TextEncoder().encode('ABcDEF');
+  const patch = buildSyntheticUps(source, target);
+
+  const result = applyUpsPatch(source, patch);
+  assert.equal(result.patched.length, target.length);
+  assert.equal(new TextDecoder().decode(result.patched), 'ABcDEF');
   assert.equal(result.sourceCrc32, formatCrc32Hex(computeCrc32(source)));
   assert.equal(result.targetCrc32, formatCrc32Hex(computeCrc32(target)));
 });
